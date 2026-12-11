@@ -164,6 +164,10 @@ class Config(context: Context) : BaseConfig(context) {
         get() = prefs.getBoolean(YACB_COMMUNITY_ENABLED, false)
         set(value) = prefs.edit().putBoolean(YACB_COMMUNITY_ENABLED, value).apply()
 
+    var yacbProminentDisclosureAccepted: Boolean
+        get() = prefs.getBoolean(YACB_PROMINENT_DISCLOSURE_ACCEPTED, false)
+        set(value) = prefs.edit().putBoolean(YACB_PROMINENT_DISCLOSURE_ACCEPTED, value).apply()
+
     var yacbLastRefresh: Long
         get() = prefs.getLong(YACB_LAST_REFRESH, 0L)
         set(value) = prefs.edit().putLong(YACB_LAST_REFRESH, value).apply()

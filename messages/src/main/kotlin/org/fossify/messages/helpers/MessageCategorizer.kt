@@ -267,7 +267,10 @@ object MessageCategorizer {
     }
 
     fun submitCommunityRating(context: Context, number: String, positive: Boolean) {
-        if (!context.messagesConfig.yacbCommunityEnabled) {
+        if (
+            !context.messagesConfig.yacbCommunityEnabled ||
+            !context.messagesConfig.yacbProminentDisclosureAccepted
+        ) {
             return
         }
         if (!yacbLoaded.get()) {

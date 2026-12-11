@@ -324,6 +324,9 @@
     <string name="show_call_rating_notifications">Show call rating notifications</string>
     <string name="spam_reputation_threshold">Spam reputation threshold</string>
     <string name="spam_reputation_community">Community spam reputation (YACB)</string>
+    <string name="spam_reputation_disclosure_title">Community spam reputation data sharing</string>
+    <string name="spam_reputation_disclosure_message">Cyber Phone collects, transmits, and shares phone numbers you mark as spam or not spam with the YACB community spam reputation service to submit your rating and improve community spam detection. This happens only when Community spam reputation is enabled and you use spam or not-spam actions.</string>
+    <string name="spam_reputation_disclosure_accept">Accept and enable</string>
     <string name="spam_reputation_last_updated">Last updated: %1$s</string>
     <string name="spam_reputation_never_updated">Never updated</string>
     <string name="spam_reputation_downloading">Downloading…</string>

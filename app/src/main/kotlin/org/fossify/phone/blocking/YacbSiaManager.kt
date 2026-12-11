@@ -49,6 +49,11 @@ object YacbSiaManager {
     private lateinit var appContext: Context
 
     fun init(context: Context) {
+        val appContext = context.applicationContext
+        if (!appContext.messagesConfig.yacbProminentDisclosureAccepted) {
+            disable(appContext)
+            return
+        }
         if (initialized) {
             return
         }
@@ -57,7 +62,6 @@ object YacbSiaManager {
                 return
             }
             try {
-                val appContext = context.applicationContext
                 this.appContext = appContext
                 val storage = AndroidStorage(appContext)
                 val properties = AndroidProperties(appContext, SIA_PROPERTIES)
@@ -145,7 +149,11 @@ object YacbSiaManager {
 
     fun updateAutoUpdate(context: Context) {
         val appContext = context.applicationContext
-        if (appContext.messagesConfig.yacbCommunityEnabled && appContext.messagesConfig.yacbAutoUpdate) {
+        if (
+            appContext.messagesConfig.yacbCommunityEnabled &&
+            appContext.messagesConfig.yacbProminentDisclosureAccepted &&
+            appContext.messagesConfig.yacbAutoUpdate
+        ) {
             scheduleUpdates(appContext)
         } else {
             try {
@@ -156,6 +164,10 @@ object YacbSiaManager {
     }
 
     fun ensureCommunityDbAsync(context: Context, onFinished: ((Boolean) -> Unit)? = null) {
+        if (!context.applicationContext.messagesConfig.yacbProminentDisclosureAccepted) {
+            onFinished?.invoke(false)
+            return
+        }
         if (!initialized) {
             init(context)
         }
@@ -194,7 +206,11 @@ object YacbSiaManager {
 
     @Keep
     fun submitRating(number: String, rating: Rating) {
-        if (!initialized) {
+        if (
+            !initialized ||
+            !::appContext.isInitialized ||
+            !appContext.messagesConfig.yacbProminentDisclosureAccepted
+        ) {
             return
         }
         val ws = webService ?: return
