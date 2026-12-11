@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.6.8 (2026-12-11)
+- Messages/reactions: iPhone tapbacks ("Loved", "Liked", iOS 18 emoji reactions, reactions to images, and removals) now appear as reactions on the right message instead of as separate texts, including in group chats. The ➕ button opens a full emoji picker.
+- Messages/groups: the first send to a group asks whether to send separately or as a group MMS. Fixed a relaunched new group thread losing its participants.
+- Messages/audio: added an inline player for MMS audio attachments, with seeking and a fallback to an external player.
+- Messages/scheduling: scheduled messages are rescheduled after a reboot, an app update, or a time or time zone change.
+- Messages: user-friendly send error messages; copying several messages includes their date and sender; the custom app font now applies to the conversation list, message bubbles, attachments and popup menus.
+- Messages/MMS: lowered the default image size limit to 200 KB, updated mmslib to 1.0.1, added the missing MMS subject column and fixed the locked column in exports.
+- Messages/performance: indexed messages by thread and date for faster conversation loading (messages database version 13).
+- Messages/stability: fixed deleting the wrong message from an MMS notification, stale participants after a conversation's recipients change, and several crashes.
+- Spam protection: community spam reputation shows a prominent disclosure and needs consent before the YACB database is downloaded. Numbers marked as spam or not spam are no longer sent to YACB; they stay on the device for local filtering. Installs that had it on without that consent have it switched off until the user accepts.
+- Mesh: added an "Always-on mesh networking" switch. The mesh service runs in the background only while it is on; calls and other user actions still start mesh when needed. Its notification opens the mesh settings and has a Stop action.
+- Mesh calls: added the microphone foreground service type, so call audio keeps working after leaving the call screen on Android 14+. Location permissions are now requested only on Android 12L and lower, where mesh discovery needs them.
+- Setup: first launch asks to become the default Phone app first, then the default SMS app, then for runtime permissions.
+- Wallet: fixed LNURL values staying undecoded on Android 12L and lower.
+- Commons: disabled the automatic rate/donate prompt added in Fossify Commons 7.
+- Toolchain: Gradle 9.9.4, AGP 9.5.3, Kotlin 2.5.0, Fossify Commons 7.1.3, libphonenumber 9.0.45 and AndroidX updates.
+
 ## v0.6.2 (2026-03-31)
 - Calling: fixed PSTN call launches that could fail with a generic "no valid app found" error by routing dial and call actions through Cyber Phone's own internal activities.
 - Messages integration: aligned the thread call button with the same explicit internal dialer path so calls started from conversations resolve reliably.

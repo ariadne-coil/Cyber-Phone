@@ -1,0 +1,8 @@
+v0.6.8
+
+- iPhone reactions now show up as reactions, and you can react with any emoji.
+- New inline player for audio attachments.
+- Choose the group message format on your first group send.
+- Scheduled messages survive restarts, updates and time zone changes.
+- Clearer send errors and many messaging fixes.
+- Mesh call audio keeps working after you leave the call screen.
