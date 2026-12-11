@@ -35,11 +35,13 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MenuItem
 import android.view.View
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import androidx.appcompat.app.AlertDialog
 import androidx.emoji2.emojipicker.EmojiPickerView
 import android.widget.PopupWindow
 import android.widget.TextView
+import androidx.core.view.doOnLayout
 import androidx.core.view.setPadding
 import android.view.WindowManager
 import android.view.animation.OvershootInterpolator
@@ -558,10 +560,6 @@ class ThreadActivity : SimpleActivity() {
     private fun showEmojiReactionPicker(message: Message) {
         var dialog: AlertDialog? = null
         val picker = EmojiPickerView(this).apply {
-            layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                resources.getDimensionPixelSize(R.dimen.emoji_reaction_picker_height)
-            )
             setOnEmojiPickedListener { item ->
                 dialog?.dismiss()
                 val type = ReactionType.fromEmoji(item.emoji) ?: ReactionType.CUSTOM
@@ -569,10 +567,26 @@ class ThreadActivity : SimpleActivity() {
                 sendReaction(message, type, emoji)
             }
         }
+        // EmojiPickerView sizes its emoji cells once, from the width its grid has when the first
+        // cell is created. Inside a dialog that can happen before the grid is measured (width 0),
+        // which yields a cell size of -1, i.e. MATCH_PARENT: every cell fills the grid, nothing
+        // is visible, and drawing a cell's ripple runs out of memory. AlertDialog also replaces a
+        // custom view's layout params, so the size can't be set on the picker directly. Add the
+        // picker to a wrapper only once the wrapper is laid out, with its exact size.
+        val pickerHeight = resources.getDimensionPixelSize(R.dimen.emoji_reaction_picker_height)
+        val pickerContainer = FrameLayout(this).apply {
+            minimumHeight = pickerHeight
+            doOnLayout { container ->
+                (container as ViewGroup).addView(
+                    picker,
+                    FrameLayout.LayoutParams(container.width, pickerHeight)
+                )
+            }
+        }
         getAlertDialogBuilder()
             .setNegativeButton(org.fossify.commons.R.string.cancel, null)
             .apply {
-                setupDialogStuff(picker, this, R.string.add_reaction) { alertDialog ->
+                setupDialogStuff(pickerContainer, this, R.string.add_reaction) { alertDialog ->
                     dialog = alertDialog
                 }
             }
