@@ -273,4 +273,5 @@
     <string name="faq_4_title">Why do my group message replies appear as individual texts to recipients?</string>
     <string name="faq_4_text">You need to enable \"Send group messages as MMS\" in the app settings. This will ensure that group messages are sent as proper MMS, allowing all participants to see each other\'s replies.</string>
     <!-- Additional shared string resources are provided by the bundled commons dependency. -->
+    <string name="add_reaction">Add reaction</string>
 </resources>

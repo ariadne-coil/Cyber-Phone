@@ -36,6 +36,8 @@ import android.view.KeyEvent
 import android.view.MenuItem
 import android.view.View
 import android.widget.LinearLayout
+import androidx.appcompat.app.AlertDialog
+import androidx.emoji2.emojipicker.EmojiPickerView
 import android.widget.PopupWindow
 import android.widget.TextView
 import androidx.core.view.setPadding
@@ -201,6 +203,10 @@ import org.fossify.messages.helpers.EXTRA_WALLET_REQUEST_ACTION
 import org.fossify.messages.helpers.EXTRA_WALLET_SECURE_CHANNEL
 import org.fossify.messages.helpers.EXTRA_WALLET_TOKEN_TEXT
 import org.fossify.messages.helpers.MessageCategorizer
+import org.fossify.messages.helpers.AttachmentKind
+import android.view.ViewGroup
+import org.fossify.commons.extensions.getAlertDialogBuilder
+import org.fossify.commons.extensions.setupDialogStuff
 import org.fossify.messages.helpers.ReactionHelper
 import org.fossify.messages.helpers.ReactionType
 import org.fossify.messages.helpers.generateRandomId
@@ -263,6 +269,7 @@ class ThreadActivity : SimpleActivity() {
     private var hasIntentAutoSendTriggered = false
     private var isSpamThread = false
     private var reactionPopup: PopupWindow? = null
+    private var myReactionsByMessageId: Map<Long, String> = emptyMap()
     private var suppressReactionDismissForClick = false
 
     private var isScheduledMessage: Boolean = false
@@ -476,19 +483,11 @@ class ThreadActivity : SimpleActivity() {
     }
 
     fun showReactionPicker(message: Message, anchor: View) {
-        if (isRecycleBin || message.body.isBlank()) {
+        if (isRecycleBin || reactionTarget(message) == null) {
             return
         }
         dismissReactionPicker()
         suppressReactionDismissForClick = true
-        val reactions = listOf(
-            ReactionType.LIKE,
-            ReactionType.LOVE,
-            ReactionType.LAUGH,
-            ReactionType.EMPHASIZE,
-            ReactionType.QUESTION,
-            ReactionType.DISLIKE
-        )
 
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -496,17 +495,37 @@ class ThreadActivity : SimpleActivity() {
             setPadding(resources.getDimensionPixelSize(R.dimen.tiny_margin))
         }
 
-        reactions.forEach { type ->
-            val emojiView = TextView(this).apply {
-                text = ReactionHelper.emojiFor(type)
+        val myReaction = myReactionsByMessageId[message.id]?.let { ReactionHelper.normalizeEmoji(it) }
+        fun addPickerItem(label: String, isSelected: Boolean, description: String?, onClick: () -> Unit) {
+            val itemView = TextView(this).apply {
+                text = label
                 textSize = 18f
+                contentDescription = description
                 setPadding(resources.getDimensionPixelSize(R.dimen.tiny_margin))
+                if (isSelected) {
+                    setBackgroundResource(R.drawable.item_reaction_background)
+                }
                 setOnClickListener {
-                    sendReaction(message, type)
                     dismissReactionPicker()
+                    onClick()
                 }
             }
-            container.addView(emojiView)
+            container.addView(itemView)
+        }
+
+        // Same tapbacks and order as iMessage, then "+" for any other emoji (iOS 18+).
+        ReactionType.TAPBACKS.forEach { type ->
+            addPickerItem(type.emoji, myReaction == ReactionHelper.normalizeEmoji(type.emoji), null) {
+                sendReaction(message, type, type.emoji)
+            }
+        }
+        val customReaction = myReaction?.takeIf { ReactionType.fromEmoji(it) == null }
+        addPickerItem(
+            label = customReaction?.let { myReactionsByMessageId[message.id] } ?: "➕",
+            isSelected = customReaction != null,
+            description = getString(R.string.add_reaction)
+        ) {
+            showEmojiReactionPicker(message)
         }
 
         val popup = PopupWindow(
@@ -531,26 +550,65 @@ class ThreadActivity : SimpleActivity() {
         suppressReactionDismissForClick = false
     }
 
-    private fun sendReaction(message: Message, reactionType: ReactionType) {
-        val text = message.body.trim()
-        if (text.isEmpty()) {
-            return
+    private fun showEmojiReactionPicker(message: Message) {
+        var dialog: AlertDialog? = null
+        val picker = EmojiPickerView(this).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                resources.getDimensionPixelSize(R.dimen.emoji_reaction_picker_height)
+            )
+            setOnEmojiPickedListener { item ->
+                dialog?.dismiss()
+                val type = ReactionType.fromEmoji(item.emoji) ?: ReactionType.CUSTOM
+                val emoji = if (type == ReactionType.CUSTOM) item.emoji else type.emoji
+                sendReaction(message, type, emoji)
+            }
         }
+        getAlertDialogBuilder()
+            .setNegativeButton(org.fossify.commons.R.string.cancel, null)
+            .apply {
+                setupDialogStuff(picker, this, R.string.add_reaction) { alertDialog ->
+                    dialog = alertDialog
+                }
+            }
+    }
+
+    /** Quoted text of the message, or the kind of its first attachment when it has no text. */
+    private fun reactionTarget(message: Message): Pair<String?, AttachmentKind?>? {
+        val text = message.body.trim()
+        if (text.isNotEmpty()) {
+            return text to null
+        }
+        val attachment = message.attachment?.attachments?.firstOrNull() ?: return null
+        return null to AttachmentKind.fromMimetype(attachment.mimetype)
+    }
+
+    /** Sends [emoji] as a reaction, or removes it if it's already my reaction (like iMessage). */
+    private fun sendReaction(message: Message, reactionType: ReactionType, emoji: String) {
+        val (targetText, targetAttachment) = reactionTarget(message) ?: return
+        val current = myReactionsByMessageId[message.id]
+        val isRemoval = current != null &&
+            ReactionHelper.normalizeEmoji(current) == ReactionHelper.normalizeEmoji(emoji)
         val addresses = participants.getAddresses()
         val subscriptionId = availableSIMCards.getOrNull(currentSIMCardIndex)?.subscriptionId
             ?: SmsManager.getDefaultSmsSubscriptionId()
-        val reactionMessage = ReactionHelper.buildTapback(reactionType, text)
+        val reactionMessage = ReactionHelper.buildTapback(
+            type = reactionType,
+            emoji = emoji,
+            targetText = targetText,
+            targetAttachment = targetAttachment,
+            isRemoval = isRemoval
+        )
         sendMessageCompat(reactionMessage, addresses, subscriptionId, emptyList())
         ensureBackgroundThread {
-            val sender = ReactionHelper.SENDER_ME
             ReactionHelper.applyTapback(
                 context = this,
                 targetMessageId = message.id,
                 threadId = message.threadId,
-                sender = sender,
+                sender = ReactionHelper.SENDER_ME,
                 isMine = true,
-                type = reactionType,
-                isRemoval = false
+                emoji = emoji,
+                isRemoval = isRemoval
             )
             runOnUiThread {
                 updateReactionMap(getOrCreateThreadAdapter())
@@ -1965,6 +2023,7 @@ class ThreadActivity : SimpleActivity() {
     private fun updateReactionMap(adapter: ThreadAdapter) {
         val messageIds = messages.map { it.id }
         if (messageIds.isEmpty()) {
+            myReactionsByMessageId = emptyMap()
             adapter.setReactions(emptyMap())
             return
         }
@@ -1977,9 +2036,13 @@ class ThreadActivity : SimpleActivity() {
             val map = reactions
                 .groupBy { it.messageId }
                 .mapValues { entry ->
-                    entry.value.map { it.emoji }.distinct().joinToString(" ")
+                    entry.value.map { it.emoji }.distinctBy { ReactionHelper.normalizeEmoji(it) }.joinToString(" ")
                 }
+            val mine = reactions
+                .filter { it.sender == ReactionHelper.SENDER_ME }
+                .associate { it.messageId to it.emoji }
             runOnUiThread {
+                myReactionsByMessageId = mine
                 adapter.setReactions(map)
             }
         }

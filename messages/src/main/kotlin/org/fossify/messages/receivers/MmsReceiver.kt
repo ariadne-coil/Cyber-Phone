@@ -87,20 +87,20 @@ class MmsReceiver : MmsReceivedReceiver() {
             allowAutoReply = true
         )
         val tapback = ReactionHelper.parseTapback(displayBody)
-        if (tapback != null) {
-            val sender = address
-            val target = ReactionHelper.findTargetMessage(context.getMessages(mms.threadId), tapback.targetText, false)
-            if (target != null) {
-                ReactionHelper.applyTapback(
-                    context = context,
-                    targetMessageId = target.id,
-                    threadId = target.threadId,
-                    sender = sender,
-                    isMine = false,
-                    type = tapback.type,
-                    isRemoval = tapback.isRemoval
-                )
-            }
+        val tapbackTarget = tapback?.let {
+            ReactionHelper.findTargetMessage(context.getMessages(mms.threadId), it, preferReceived = false)
+        }
+        // A reaction with no matching message falls through and is delivered as a normal text.
+        if (tapback != null && tapbackTarget != null) {
+            ReactionHelper.applyTapback(
+                context = context,
+                targetMessageId = tapbackTarget.id,
+                threadId = tapbackTarget.threadId,
+                sender = address,
+                isMine = false,
+                emoji = tapback.emoji,
+                isRemoval = tapback.isRemoval
+            )
             context.markMessageRead(mms.id, isMMS = true)
             refreshMessages()
             refreshConversations()

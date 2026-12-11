@@ -304,13 +304,6 @@ fun Context.getMessages(
         }
         val isMMS = false
         val displayBody = body?.let { E2eManager.getDisplayBody(this, thread, it, date.toLong()) } ?: ""
-        val tapback = ReactionHelper.parseTapback(displayBody)
-        if (tapback != null) {
-            val isMine = type != Sms.MESSAGE_TYPE_INBOX
-            val sender = if (isMine) ReactionHelper.SENDER_ME else senderNumber
-            pendingTapbacks.add(PendingTapback(tapback, isMine, sender))
-            return@queryCursor
-        }
         val message =
             Message(
                 id = id,
@@ -328,6 +321,13 @@ fun Context.getMessages(
                 senderPhotoUri = photoUri,
                 subscriptionId = subscriptionId
             )
+        val tapback = ReactionHelper.parseTapback(displayBody)
+        if (tapback != null) {
+            val isMine = type != Sms.MESSAGE_TYPE_INBOX
+            val sender = if (isMine) ReactionHelper.SENDER_ME else senderNumber
+            pendingTapbacks.add(PendingTapback(tapback, isMine, sender, date.toLong(), message))
+            return@queryCursor
+        }
         messages.add(message)
     }
 
@@ -350,18 +350,34 @@ fun Context.getMessages(
         .toMutableList() as ArrayList<Message>
 
     if (pendingTapbacks.isNotEmpty()) {
-        ensureBackgroundThread {
-            pendingTapbacks.forEach { pending ->
-                val shouldBeReceived = pending.isMine
-                val target = ReactionHelper.findTargetMessage(messages, pending.tapback.targetText, shouldBeReceived)
-                if (target != null) {
+        // Replay oldest first, so a later change or removal wins over an earlier reaction.
+        val ordered = pendingTapbacks.sortedWith(compareBy<PendingTapback> { it.date }.thenBy { it.message.id })
+        val resolved = ordered.map { pending ->
+            // My reaction points at a received message, theirs at one I sent (preferred, not required).
+            pending to ReactionHelper.findTargetMessage(messages, pending.tapback, preferReceived = pending.isMine)
+        }
+
+        // A reaction whose message isn't loaded or doesn't exist is shown as plain text, not dropped.
+        val unmatched = resolved.filter { it.second == null }.map { it.first.message }
+            .filter { it.participants.isNotEmpty() }
+        if (unmatched.isNotEmpty()) {
+            messages.addAll(unmatched)
+            messages = messages
+                .sortedWith(compareBy<Message> { it.date }.thenBy { it.id })
+                .toMutableList() as ArrayList<Message>
+        }
+
+        val matched = resolved.mapNotNull { (pending, target) -> target?.let { pending to it } }
+        if (matched.isNotEmpty()) {
+            ensureBackgroundThread {
+                matched.forEach { (pending, target) ->
                     ReactionHelper.applyTapback(
                         context = this,
                         targetMessageId = target.id,
                         threadId = target.threadId,
                         sender = pending.sender,
                         isMine = pending.isMine,
-                        type = pending.tapback.type,
+                        emoji = pending.tapback.emoji,
                         isRemoval = pending.tapback.isRemoval
                     )
                 }
@@ -431,20 +447,6 @@ fun Context.getMMS(
             senderPhotoUri = namePhoto.photoUri ?: ""
         }
 
-        val tapback = ReactionHelper.parseTapback(displayBody)
-        if (tapback != null && pendingTapbacks != null) {
-            val isMine = type == Mms.MESSAGE_BOX_SENT || type == Mms.MESSAGE_BOX_FAILED
-            val sender = if (isMine) ReactionHelper.SENDER_ME else senderNumber
-            pendingTapbacks.add(
-                PendingTapback(
-                    tapback = tapback,
-                    isMine = isMine,
-                    sender = sender
-                )
-            )
-            return@queryCursor
-        }
-
         val message =
             Message(
                 id = mmsId,
@@ -462,6 +464,21 @@ fun Context.getMMS(
                 senderPhotoUri = senderPhotoUri,
                 subscriptionId = subscriptionId
             )
+        val tapback = ReactionHelper.parseTapback(displayBody)
+        if (tapback != null && pendingTapbacks != null) {
+            val isMine = type == Mms.MESSAGE_BOX_SENT || type == Mms.MESSAGE_BOX_FAILED
+            val sender = if (isMine) ReactionHelper.SENDER_ME else senderNumber
+            pendingTapbacks.add(
+                PendingTapback(
+                    tapback = tapback,
+                    isMine = isMine,
+                    sender = sender,
+                    date = date.toLong(),
+                    message = message
+                )
+            )
+            return@queryCursor
+        }
         messages.add(message)
 
         participants.forEach {
