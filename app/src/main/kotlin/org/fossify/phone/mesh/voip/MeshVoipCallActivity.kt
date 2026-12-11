@@ -50,6 +50,7 @@ import org.fossify.phone.R
 import org.fossify.phone.activities.SimpleActivity
 import org.fossify.phone.databinding.ActivityCallBinding
 import org.fossify.phone.extensions.startCallIntent
+import org.fossify.mesh.MeshService
 import org.fossify.phone.mesh.MeshAudioEngine
 import kotlin.math.max
 import kotlin.math.min
@@ -385,6 +386,7 @@ class MeshVoipCallActivity : SimpleActivity(), MeshCallRouter.Listener {
             MeshCallRouter.sendAudioFrame(id, seq, frame)
         }
         audioEngine = engine
+        MeshService.setCallAudioActive(this, true)
         setAudioModeForCall()
         startAudioRouting()
         val started = try {
@@ -402,6 +404,7 @@ class MeshVoipCallActivity : SimpleActivity(), MeshCallRouter.Listener {
     private fun stopAudio() {
         audioEngine?.stop()
         audioEngine = null
+        MeshService.setCallAudioActive(this, false)
         stopAudioRouting()
         try {
             val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
