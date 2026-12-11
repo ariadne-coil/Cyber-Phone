@@ -19,6 +19,7 @@ import org.fossify.commons.extensions.beVisible
 import org.fossify.commons.extensions.beVisibleIf
 import org.fossify.commons.extensions.formatWithDeprecatedBadge
 import org.fossify.commons.extensions.getBlockedNumbers
+import org.fossify.commons.extensions.getAlertDialogBuilder
 import org.fossify.commons.extensions.getFontSizeText
 import org.fossify.commons.extensions.getProperPrimaryColor
 import org.fossify.commons.extensions.showErrorToast
@@ -426,22 +427,51 @@ class SettingsActivity : SimpleActivity() {
     }
 
     private fun setupSpamReputationCommunity() = binding.apply {
-        settingsSpamReputationCommunity.isChecked = messagesConfig.yacbCommunityEnabled
+        if (messagesConfig.yacbCommunityEnabled && !messagesConfig.yacbProminentDisclosureAccepted) {
+            messagesConfig.yacbCommunityEnabled = false
+        }
+        settingsSpamReputationCommunity.isChecked = messagesConfig.yacbCommunityEnabled &&
+            messagesConfig.yacbProminentDisclosureAccepted
         updateYacbStatus()
         settingsSpamReputationCommunityHolder.setOnClickListener {
-            settingsSpamReputationCommunity.toggle()
-            messagesConfig.yacbCommunityEnabled = settingsSpamReputationCommunity.isChecked
             if (settingsSpamReputationCommunity.isChecked) {
+                messagesConfig.yacbCommunityEnabled = false
+                messagesConfig.yacbProminentDisclosureAccepted = false
+                settingsSpamReputationCommunity.isChecked = false
+                YacbSiaManager.disable(this@SettingsActivity)
+                updateYacbStatus()
+            } else {
+                showYacbProminentDisclosure()
+            }
+            rebuildMessageCategoryCache()
+        }
+    }
+
+    private fun showYacbProminentDisclosure() {
+        getAlertDialogBuilder()
+            .setTitle(R.string.spam_reputation_disclosure_title)
+            .setMessage(R.string.spam_reputation_disclosure_message)
+            .setPositiveButton(R.string.spam_reputation_disclosure_accept) { _, _ ->
+                messagesConfig.yacbProminentDisclosureAccepted = true
+                messagesConfig.yacbCommunityEnabled = true
+                binding.settingsSpamReputationCommunity.isChecked = true
                 updateYacbStatus(isDownloading = true)
                 YacbSiaManager.ensureCommunityDbAsync(this@SettingsActivity) { _ ->
                     runOnUiThread { updateYacbStatus() }
                 }
-            } else {
-                YacbSiaManager.disable(this@SettingsActivity)
+                rebuildMessageCategoryCache()
+            }
+            .setNegativeButton(R.string.cancel) { _, _ ->
+                messagesConfig.yacbCommunityEnabled = false
+                binding.settingsSpamReputationCommunity.isChecked = false
                 updateYacbStatus()
             }
-            rebuildMessageCategoryCache()
-        }
+            .setOnCancelListener {
+                messagesConfig.yacbCommunityEnabled = false
+                binding.settingsSpamReputationCommunity.isChecked = false
+                updateYacbStatus()
+            }
+            .show()
     }
 
     private fun setupSpamReputationAutoUpdate() = binding.apply {
@@ -455,7 +485,7 @@ class SettingsActivity : SimpleActivity() {
     }
 
     private fun updateYacbStatus(isDownloading: Boolean = false) = binding.apply {
-        if (!messagesConfig.yacbCommunityEnabled) {
+        if (!messagesConfig.yacbCommunityEnabled || !messagesConfig.yacbProminentDisclosureAccepted) {
             settingsSpamReputationCommunityStatus.beGone()
             settingsSpamReputationAutoUpdateHolder.beGone()
             return@apply

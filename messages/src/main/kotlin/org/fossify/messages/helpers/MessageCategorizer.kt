@@ -54,8 +54,6 @@ object MessageCategorizer {
     private var yacbInit: java.lang.reflect.Method? = null
     private var yacbGetRating: java.lang.reflect.Method? = null
     private var yacbGetRatingCounts: java.lang.reflect.Method? = null
-    private var yacbSubmitRating: java.lang.reflect.Method? = null
-    private var yacbRatingEnumClass: Class<*>? = null
 
     fun extractOtp(body: String): String? {
         val match = otpCodeRegex.find(body) ?: otpSpacedCodeRegex.find(body) ?: return null
@@ -125,19 +123,11 @@ object MessageCategorizer {
                         yacbGetRating = clazz.getMethod("getRating", String::class.java)
                         yacbGetRatingCounts =
                             runCatching { clazz.getMethod("getRatingCounts", String::class.java) }.getOrNull()
-                        yacbRatingEnumClass =
-                            runCatching { Class.forName("org.fossify.phone.blocking.YacbSiaManager\$Rating") }.getOrNull()
-                        yacbSubmitRating = runCatching {
-                            val ratingClass = yacbRatingEnumClass ?: return@runCatching null
-                            clazz.getMethod("submitRating", String::class.java, ratingClass)
-                        }.getOrNull()
                     } catch (_: Exception) {
                         yacbInstance = null
                         yacbInit = null
                         yacbGetRating = null
                         yacbGetRatingCounts = null
-                        yacbSubmitRating = null
-                        yacbRatingEnumClass = null
                     } finally {
                         yacbLoaded.set(true)
                     }
@@ -264,27 +254,6 @@ object MessageCategorizer {
         val isBlocked = isBlockedMessage(context, address, body, isKnownContact)
         val category = categorizeMessage(context, address, body, isKnownContact, isBlocked)
         return MessageClassification(category, isBlocked)
-    }
-
-    fun submitCommunityRating(context: Context, number: String, positive: Boolean) {
-        if (!context.messagesConfig.yacbCommunityEnabled) {
-            return
-        }
-        if (!yacbLoaded.get()) {
-            getYacbRating(context, number)
-        }
-        val instance = yacbInstance ?: return
-        val submitMethod = yacbSubmitRating ?: return
-        val ratingClass = yacbRatingEnumClass ?: return
-        try {
-            yacbInit?.invoke(instance, context.applicationContext)
-            val ratingValue = java.lang.Enum.valueOf(
-                ratingClass as Class<out Enum<*>>,
-                if (positive) "POSITIVE" else "NEGATIVE"
-            )
-            submitMethod.invoke(instance, number, ratingValue)
-        } catch (_: Exception) {
-        }
     }
 
     fun classifyConversation(

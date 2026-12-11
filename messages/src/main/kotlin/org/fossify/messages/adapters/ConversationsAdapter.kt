@@ -27,7 +27,6 @@ import org.fossify.messages.extensions.messageCategoryCacheDB
 import org.fossify.messages.extensions.removeBlockedNumberCompat
 import org.fossify.commons.extensions.normalizePhoneNumber
 import org.fossify.messages.helpers.refreshConversations
-import org.fossify.messages.helpers.MessageCategorizer
 import org.fossify.messages.messaging.isShortCodeWithLetters
 import org.fossify.messages.models.Conversation
 import org.fossify.messages.models.MessageCategoryCache
@@ -124,10 +123,6 @@ class ConversationsAdapter(
                 val normalized = number.normalizePhoneNumber().trim()
                 if (normalized.isNotEmpty()) {
                     activity.config.removeSafeNumber(normalized)
-                    if (!activity.config.spamRatedNumbers.contains(normalized)) {
-                        MessageCategorizer.submitCommunityRating(activity, normalized, positive = false)
-                        activity.config.addSpamRatedNumber(normalized)
-                    }
                 }
                 activity.addBlockedNumber(number)
             }
@@ -183,10 +178,6 @@ class ConversationsAdapter(
                 val normalized = number.normalizePhoneNumber().trim()
                 if (normalized.isNotEmpty()) {
                     activity.config.addSafeNumber(normalized)
-                    if (!activity.config.notSpamRatedNumbers.contains(normalized)) {
-                        MessageCategorizer.submitCommunityRating(activity, normalized, positive = true)
-                        activity.config.addNotSpamRatedNumber(normalized)
-                    }
                 }
                 activity.removeBlockedNumberCompat(number)
             }

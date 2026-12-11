@@ -38,7 +38,10 @@ class App : FossifyApp() {
         // This fork uses a custom applicationId and should not trigger upstream sideload warnings.
         baseConfig.appSideloadingStatus = SIDELOADING_FALSE
         configureWalletNativeLoading()
-        if (config.yacbCommunityEnabled) {
+        if (config.yacbCommunityEnabled && !config.yacbProminentDisclosureAccepted) {
+            config.yacbCommunityEnabled = false
+        }
+        if (config.yacbCommunityEnabled && config.yacbProminentDisclosureAccepted) {
             runCatching { YacbSiaManager.init(this) }.onFailure {
                 // Never let optional YACB startup failures crash app launch.
                 Log.e("App", "YACB initialization failed; continuing without community blocking", it)

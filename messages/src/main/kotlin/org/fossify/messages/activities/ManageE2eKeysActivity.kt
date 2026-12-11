@@ -14,6 +14,7 @@ import android.provider.ContactsContract
 import android.telephony.SubscriptionManager
 import android.telephony.TelephonyManager
 import android.widget.ImageView
+import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import com.google.zxing.BarcodeFormat
@@ -155,6 +156,20 @@ class ManageE2eKeysActivity : SimpleActivity() {
             }
         }
 
+    private val requestMeshNotificationPermission: ActivityResultLauncher<String> =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            val meshConfig = MeshConfig.newInstance(this)
+            if (granted) {
+                enableAlwaysOnMesh(meshConfig, requestNotificationPermission = false)
+            } else {
+                meshConfig.meshAlwaysOnEnabled = false
+                binding.profileMeshAlwaysOn.isChecked = false
+                toast(R.string.mesh_notification_permission_required)
+                updateMeshRoutingUi(meshConfig)
+                updateMeshStatus(meshConfig)
+            }
+        }
+
     private val scanMeshQr =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             if (result.resultCode != Activity.RESULT_OK) return@registerForActivityResult
@@ -232,7 +247,9 @@ class ManageE2eKeysActivity : SimpleActivity() {
         super.onResume()
         refreshProfile()
         updateLiquidityProviderSummary()
-        updateMeshStatus(MeshConfig.newInstance(this))
+        val meshConfig = MeshConfig.newInstance(this)
+        updateMeshRoutingUi(meshConfig)
+        updateMeshStatus(meshConfig)
     }
 
     override fun onNewIntent(intent: Intent?) {
@@ -332,11 +349,24 @@ class ManageE2eKeysActivity : SimpleActivity() {
                     meshConfig.meshWifiDirectEnabled = true
                     profileMeshRouting.isChecked = true
                     profileMeshWifidirect.isChecked = true
+                    enableAlwaysOnMesh(meshConfig)
+                } else if (updatedMode == MeshMode.STANDARD_ONLY) {
+                    disableAlwaysOnMesh(meshConfig)
                 }
                 profileMeshModeValue.text = getMeshModeLabel(meshConfig.getMeshMode())
                 updateMeshRoutingUi(meshConfig)
                 updateMeshStatus(meshConfig)
                 MeshManager.sync(this@ManageE2eKeysActivity)
+            }
+        }
+
+        profileMeshAlwaysOn.isChecked = meshConfig.meshAlwaysOnEnabled && meshConfig.getMeshMode() != MeshMode.STANDARD_ONLY
+        profileMeshAlwaysOnHolder.setOnClickListener {
+            profileMeshAlwaysOn.toggle()
+            if (profileMeshAlwaysOn.isChecked) {
+                enableAlwaysOnMesh(meshConfig)
+            } else {
+                disableAlwaysOnMesh(meshConfig)
             }
         }
 
@@ -437,23 +467,72 @@ class ManageE2eKeysActivity : SimpleActivity() {
 
     private fun updateMeshRoutingUi(meshConfig: MeshConfig) = binding.apply {
         val isMeshEnabled = meshConfig.getMeshMode() != MeshMode.STANDARD_ONLY
+        profileMeshAlwaysOn.isEnabled = isMeshEnabled
+        profileMeshAlwaysOnHolder.isEnabled = isMeshEnabled
         profileMeshRouting.isEnabled = isMeshEnabled
         profileMeshRoutingHolder.isEnabled = isMeshEnabled
         profileMeshCallQualityHolder.isEnabled = isMeshEnabled
+        if (!isMeshEnabled && meshConfig.meshAlwaysOnEnabled) {
+            meshConfig.meshAlwaysOnEnabled = false
+            profileMeshAlwaysOn.isChecked = false
+        } else {
+            profileMeshAlwaysOn.isChecked = meshConfig.meshAlwaysOnEnabled
+        }
         if (!isMeshEnabled && meshConfig.meshRoutingEnabled) {
             meshConfig.meshRoutingEnabled = false
             profileMeshRouting.isChecked = false
         }
     }
 
+    private fun enableAlwaysOnMesh(
+        meshConfig: MeshConfig,
+        requestNotificationPermission: Boolean = true
+    ) = binding.apply {
+        if (requestNotificationPermission && !hasMeshNotificationPermission()) {
+            requestMeshNotificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            return@apply
+        }
+
+        if (meshConfig.getMeshMode() == MeshMode.STANDARD_ONLY) {
+            meshConfig.meshMode = MeshMode.MESH_WITH_FALLBACK.id
+            meshConfig.meshRoutingEnabled = true
+            meshConfig.meshWifiDirectEnabled = true
+            profileMeshModeValue.text = getMeshModeLabel(meshConfig.getMeshMode())
+            profileMeshRouting.isChecked = true
+            profileMeshWifidirect.isChecked = true
+        }
+        meshConfig.meshAlwaysOnEnabled = true
+        profileMeshAlwaysOn.isChecked = true
+        updateMeshRoutingUi(meshConfig)
+        updateMeshStatus(meshConfig)
+        MeshManager.sync(this@ManageE2eKeysActivity)
+    }
+
+    private fun disableAlwaysOnMesh(meshConfig: MeshConfig) = binding.apply {
+        meshConfig.meshAlwaysOnEnabled = false
+        profileMeshAlwaysOn.isChecked = false
+        MeshManager.sync(this@ManageE2eKeysActivity)
+        updateMeshRoutingUi(meshConfig)
+        updateMeshStatus(meshConfig)
+    }
+
+    private fun hasMeshNotificationPermission(): Boolean {
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    }
+
     private fun updateMeshStatus(meshConfig: MeshConfig) = binding.apply {
+        profileMeshAlwaysOn.isChecked =
+            meshConfig.getMeshMode() != MeshMode.STANDARD_ONLY && meshConfig.meshAlwaysOnEnabled
+
         // If the user enabled mesh, but the runtime isn't running (e.g. service start denied),
         // attempt to kick it while we are in the foreground.
-        if (meshConfig.getMeshMode() != MeshMode.STANDARD_ONLY && !RnsNode.isRunning()) {
+        if (meshConfig.getMeshMode() != MeshMode.STANDARD_ONLY && meshConfig.meshAlwaysOnEnabled && !RnsNode.isRunning()) {
             MeshManager.sync(this@ManageE2eKeysActivity)
         }
 
         val running = if (RnsNode.isRunning()) getString(R.string.profile_running) else getString(R.string.profile_stopped)
+        val alwaysOn = if (meshConfig.meshAlwaysOnEnabled) getString(R.string.profile_running) else getString(R.string.profile_stopped)
         val ifaceNames = RnsNode.getInterfaceNames().joinToString().ifBlank { getString(R.string.profile_unknown) }
         val neighbors = RnsNode.getDirectNeighborCount()
         val routingStatus = if (meshConfig.meshRoutingEnabled && RnsNode.hasRecentRoutingActivity()) {
@@ -482,7 +561,7 @@ class ManageE2eKeysActivity : SimpleActivity() {
         val wifiStatus = buildWifiDirectStatus()
         val awareStatus = buildWifiAwareStatus()
         val bleStatus = buildBleStatus()
-        profileMeshStatusValue.text = "$status\n$diagnostics\nRuntime: $running\nInterfaces: $ifaceNames\n${buildUdpStatus()}\n$bleStatus\n$wifiStatus\n$awareStatus"
+        profileMeshStatusValue.text = "$status\n$diagnostics\nAlways-on: $alwaysOn\nRuntime: $running\nInterfaces: $ifaceNames\n${buildUdpStatus()}\n$bleStatus\n$wifiStatus\n$awareStatus"
     }
 
     private fun buildBleStatus(): String {

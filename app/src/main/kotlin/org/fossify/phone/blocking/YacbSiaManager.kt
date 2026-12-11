@@ -45,7 +45,6 @@ object YacbSiaManager {
     private lateinit var featuredDatabase: FeaturedDatabase
     private lateinit var siaMetadata: SiaMetadata
     private lateinit var dbManager: DbManager
-    private var webService: WebService? = null
     private lateinit var appContext: Context
 
     fun init(context: Context) {
@@ -54,6 +53,11 @@ object YacbSiaManager {
         }
         synchronized(this) {
             if (initialized) {
+                return
+            }
+            val config = context.applicationContext.messagesConfig
+            if (!config.yacbCommunityEnabled || !config.yacbProminentDisclosureAccepted) {
+                config.yacbCommunityEnabled = false
                 return
             }
             try {
@@ -114,7 +118,6 @@ object YacbSiaManager {
                 }
 
                 val webService = WebService(wsParameterProvider, okHttpClientFactory)
-                this.webService = webService
                 dbManager = DbManager(
                     storage,
                     SIA_PATH_PREFIX,
@@ -128,7 +131,6 @@ object YacbSiaManager {
                 updateAutoUpdate(appContext)
             } catch (t: Throwable) {
                 initialized = false
-                webService = null
                 Log.e("YacbSiaManager", "Initialization failed, disabling YACB runtime", t)
             }
         }
@@ -140,12 +142,15 @@ object YacbSiaManager {
         } catch (_: Exception) {
         }
         initialized = false
-        webService = null
     }
 
     fun updateAutoUpdate(context: Context) {
         val appContext = context.applicationContext
-        if (appContext.messagesConfig.yacbCommunityEnabled && appContext.messagesConfig.yacbAutoUpdate) {
+        if (
+            appContext.messagesConfig.yacbCommunityEnabled &&
+            appContext.messagesConfig.yacbProminentDisclosureAccepted &&
+            appContext.messagesConfig.yacbAutoUpdate
+        ) {
             scheduleUpdates(appContext)
         } else {
             try {
@@ -156,6 +161,11 @@ object YacbSiaManager {
     }
 
     fun ensureCommunityDbAsync(context: Context, onFinished: ((Boolean) -> Unit)? = null) {
+        val config = context.applicationContext.messagesConfig
+        if (!config.yacbCommunityEnabled || !config.yacbProminentDisclosureAccepted) {
+            onFinished?.invoke(false)
+            return
+        }
         if (!initialized) {
             init(context)
         }
@@ -190,55 +200,6 @@ object YacbSiaManager {
         }
 
         return calculateRating(communityItem)
-    }
-
-    @Keep
-    fun submitRating(number: String, rating: Rating) {
-        if (!initialized) {
-            return
-        }
-        val ws = webService ?: return
-        val candidates = listOf(
-            "submitRating",
-            "sendRating",
-            "postRating",
-            "rateNumber",
-            "submitCommunityRating",
-            "sendCommunityRating"
-        )
-        val methods = ws.javaClass.methods.filter { it.name in candidates && it.parameterTypes.size == 2 }
-        if (methods.isEmpty()) {
-            return
-        }
-        val ratingInt = when (rating) {
-            Rating.POSITIVE -> 1
-            Rating.NEGATIVE -> -1
-            Rating.NEUTRAL -> 0
-        }
-
-        for (method in methods) {
-            val params = method.parameterTypes
-            if (params[0] == String::class.java) {
-                val ratingParam = params[1]
-                try {
-                    when {
-                        ratingParam == Int::class.javaPrimitiveType || ratingParam == Int::class.javaObjectType ->
-                            method.invoke(ws, number, ratingInt)
-
-                        ratingParam == String::class.java ->
-                            method.invoke(ws, number, rating.name)
-
-                        ratingParam.isEnum -> {
-                            val enumClass = ratingParam.asSubclass(Enum::class.java)
-                            val enumValue = java.lang.Enum.valueOf(enumClass, rating.name)
-                            method.invoke(ws, number, enumValue)
-                        }
-                    }
-                    return
-                } catch (_: Exception) {
-                }
-            }
-        }
     }
 
     fun getFeaturedName(number: String): String? {

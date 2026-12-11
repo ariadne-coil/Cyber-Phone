@@ -328,6 +328,9 @@
     <string name="spam_reputation_never_updated">Never updated</string>
     <string name="spam_reputation_downloading">Downloading…</string>
     <string name="spam_reputation_auto_update">Auto-update community DB</string>
+    <string name="spam_reputation_disclosure_title">Community spam reputation database</string>
+    <string name="spam_reputation_disclosure_message">Cyber Phone can download a YACB community spam reputation database to help identify likely spam calls and messages. Numbers you mark as spam or not spam are stored on your device for local filtering only and are not sent to YACB.</string>
+    <string name="spam_reputation_disclosure_accept">Accept and enable</string>
     <string name="spam_reputation_aggressive">Aggressive (&gt;=40% negative, &gt;=3 votes)</string>
     <string name="spam_reputation_balanced">Balanced (&gt;=55% negative, &gt;=5 votes)</string>
     <string name="spam_reputation_conservative">Conservative (&gt;=70% negative, &gt;=5 votes)</string>

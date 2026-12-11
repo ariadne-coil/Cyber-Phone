@@ -18,7 +18,7 @@ The Cyber Phone App is designed for optimal resource usage, contributing to exte
 🛡️ NETWORK & PRIVACY DEFAULTS:
 Cyber Phone ships without analytics and without Google Play Services.
 Network-backed features are optional and disabled until you opt in:
-- Community spam reputation sync
+- Community spam reputation lookups
 - AI spam model downloads
 - Mesh networking transports
 - Wallet federation/rate refresh

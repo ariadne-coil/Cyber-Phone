@@ -13,6 +13,10 @@ class MeshConfig(context: Context) : BaseConfig(context) {
         get() = prefs.getInt(MESH_MODE, MeshMode.STANDARD_ONLY.id)
         set(value) = prefs.edit().putInt(MESH_MODE, value).apply()
 
+    var meshAlwaysOnEnabled: Boolean
+        get() = prefs.getBoolean(MESH_ALWAYS_ON_ENABLED, getMeshMode() != MeshMode.STANDARD_ONLY)
+        set(value) = prefs.edit().putBoolean(MESH_ALWAYS_ON_ENABLED, value).apply()
+
     var meshRoutingEnabled: Boolean
         get() = prefs.getBoolean(MESH_ROUTING_ENABLED, getMeshMode() != MeshMode.STANDARD_ONLY)
         set(value) = prefs.edit().putBoolean(MESH_ROUTING_ENABLED, value).apply()

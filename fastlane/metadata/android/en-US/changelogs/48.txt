@@ -1,0 +1,1 @@
+Adds a required prominent disclosure and explicit consent gate before community spam reputation can share phone-number ratings.

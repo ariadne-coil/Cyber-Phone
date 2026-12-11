@@ -200,7 +200,6 @@ import org.fossify.messages.helpers.EXTRA_WALLET_PAYMENT_REQUEST_TEXT
 import org.fossify.messages.helpers.EXTRA_WALLET_REQUEST_ACTION
 import org.fossify.messages.helpers.EXTRA_WALLET_SECURE_CHANNEL
 import org.fossify.messages.helpers.EXTRA_WALLET_TOKEN_TEXT
-import org.fossify.messages.helpers.MessageCategorizer
 import org.fossify.messages.helpers.ReactionHelper
 import org.fossify.messages.helpers.ReactionType
 import org.fossify.messages.helpers.generateRandomId
@@ -1693,10 +1692,6 @@ class ThreadActivity : SimpleActivity() {
                 val normalized = number.normalizePhoneNumber().trim()
                 if (normalized.isNotEmpty()) {
                     config.removeSafeNumber(normalized)
-                    if (!config.spamRatedNumbers.contains(normalized)) {
-                        MessageCategorizer.submitCommunityRating(this, normalized, positive = false)
-                        config.addSpamRatedNumber(normalized)
-                    }
                 }
                 addBlockedNumber(number)
             }
@@ -1722,10 +1717,6 @@ class ThreadActivity : SimpleActivity() {
                 val normalized = number.normalizePhoneNumber().trim()
                 if (normalized.isNotEmpty()) {
                     config.addSafeNumber(normalized)
-                    if (!config.notSpamRatedNumbers.contains(normalized)) {
-                        MessageCategorizer.submitCommunityRating(this, normalized, positive = true)
-                        config.addNotSpamRatedNumber(normalized)
-                    }
                 }
                 removeBlockedNumberCompat(number)
             }

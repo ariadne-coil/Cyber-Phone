@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Build
 import android.util.Log
 import androidx.core.content.ContextCompat
+import org.fossify.mesh.rns.RnsNode
 
 object MeshManager {
     private const val TAG = "MeshManager"
@@ -25,7 +26,14 @@ object MeshManager {
      */
     fun ensureRunning(context: Context) {
         val appContext = context.applicationContext
-        if (shouldRun(appContext)) {
+        if (shouldRun(appContext) && !RnsNode.isRunning()) {
+            start(appContext)
+        }
+    }
+
+    fun ensureRunningForUserAction(context: Context) {
+        val appContext = context.applicationContext
+        if (isMeshModeEnabled(appContext) && !RnsNode.isRunning()) {
             start(appContext)
         }
     }
@@ -40,7 +48,18 @@ object MeshManager {
 
     fun shouldRun(context: Context): Boolean {
         val config = MeshConfig.newInstance(context)
-        return config.getMeshMode() != MeshMode.STANDARD_ONLY || config.meshRoutingEnabled
+        val meshEnabled = isMeshModeEnabled(context)
+        if (!meshEnabled && config.meshRoutingEnabled) {
+            config.meshRoutingEnabled = false
+        }
+        if (!meshEnabled && config.meshAlwaysOnEnabled) {
+            config.meshAlwaysOnEnabled = false
+        }
+        return meshEnabled && config.meshAlwaysOnEnabled
+    }
+
+    private fun isMeshModeEnabled(context: Context): Boolean {
+        return MeshConfig.newInstance(context).getMeshMode() != MeshMode.STANDARD_ONLY
     }
 
     private fun start(context: Context) {

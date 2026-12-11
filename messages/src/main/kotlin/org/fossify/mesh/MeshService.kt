@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -22,6 +23,7 @@ import java.nio.ByteOrder
 import androidx.core.content.ContextCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import org.fossify.messages.activities.ManageE2eKeysActivity
 import org.fossify.messages.R
 import org.fossify.mesh.MeshConfig
 import org.fossify.mesh.call.MeshCallRouter
@@ -63,12 +65,14 @@ class MeshService : Service() {
     private var bleInterface: RnsInterface? = null
     private var wifiAwareController: MeshWifiAwareController? = null
     private var wifiAwareInterface: RnsInterface? = null
+    private var foregroundStarted = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                MeshConfig.newInstance(this).meshAlwaysOnEnabled = false
                 statusHandler.removeCallbacks(statusUpdater)
                 RnsNode.stop()
                 stopSelf()
@@ -117,23 +121,39 @@ class MeshService : Service() {
         statusHandler.removeCallbacks(statusUpdater)
         releaseMulticastLock()
         stopForeground(STOP_FOREGROUND_REMOVE)
+        foregroundStarted = false
         super.onDestroy()
     }
 
     private fun buildNotification(): Notification {
         ensureNotificationChannel()
         val statusText = buildStatusText()
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val openIntent = Intent(this, ManageE2eKeysActivity::class.java)
+        val openPendingIntent = PendingIntent.getActivity(this, 0, openIntent, flags)
+        val stopIntent = Intent(this, MeshService::class.java).setAction(ACTION_STOP)
+        val stopPendingIntent = PendingIntent.getService(this, 1, stopIntent, flags)
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher_monochrome)
             .setContentTitle(getString(R.string.mesh_service_title))
             .setContentText(statusText)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(statusText))
+            .setContentIntent(openPendingIntent)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .addAction(R.drawable.ic_launcher_monochrome, getString(R.string.mesh_service_stop), stopPendingIntent)
             .build()
     }
 
     @SuppressLint("ForegroundServiceType")
     private fun ensureForeground(): Boolean {
+        if (foregroundStarted) {
+            return true
+        }
+
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(
@@ -144,6 +164,7 @@ class MeshService : Service() {
             } else {
                 startForeground(NOTIFICATION_ID, buildNotification())
             }
+            foregroundStarted = true
             true
         } catch (e: Exception) {
             if (isForegroundStartNotAllowed(e)) {
@@ -254,6 +275,10 @@ class MeshService : Service() {
     private fun ensureNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (manager.getNotificationChannel(CHANNEL_ID) != null) {
+                return
+            }
+
             val channel = NotificationChannel(
                 CHANNEL_ID,
                 getString(R.string.mesh_service_channel_name),

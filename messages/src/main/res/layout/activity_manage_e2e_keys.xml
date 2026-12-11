@@ -221,6 +221,21 @@
             </RelativeLayout>
 
             <RelativeLayout
+                android:id="@+id/profile_mesh_always_on_holder"
+                style="@style/SettingsHolderSwitchStyle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content">
+
+                <org.fossify.commons.views.MyMaterialSwitch
+                    android:id="@+id/profile_mesh_always_on"
+                    style="@style/SettingsSwitchStyle"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/mesh_always_on_enabled" />
+
+            </RelativeLayout>
+
+            <RelativeLayout
                 android:id="@+id/profile_mesh_liquidity_provider_holder"
                 style="@style/SettingsHolderTextViewStyle"
                 android:layout_width="match_parent"

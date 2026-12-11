@@ -285,7 +285,7 @@ class MeshVoipCallActivity : SimpleActivity(), MeshCallRouter.Listener {
         }
 
         // Ensure the mesh backend is running before we probe/send invites.
-        MeshManager.ensureRunning(this)
+        MeshManager.ensureRunningForUserAction(this)
         // Ensure our call destination exists even if the mesh service is still starting.
         MeshCallRouter.start(this)
 

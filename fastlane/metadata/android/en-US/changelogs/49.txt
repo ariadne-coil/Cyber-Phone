@@ -1,0 +1,1 @@
+Adds explicit Always-on Mesh Networking controls, visible mesh service status, and a notification Stop action for the connected-device foreground service.

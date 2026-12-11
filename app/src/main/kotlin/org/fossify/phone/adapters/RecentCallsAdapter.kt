@@ -65,7 +65,6 @@ import org.fossify.phone.interfaces.RefreshItemsListener
 import org.fossify.phone.models.CallLogItem
 import org.fossify.phone.models.RecentCall
 import org.fossify.messages.extensions.config as messagesConfig
-import org.fossify.messages.helpers.MessageCategorizer
 import org.joda.time.DateTime
 import java.util.Locale
 
@@ -262,10 +261,6 @@ class RecentCallsAdapter(
                 val normalized = number.normalizePhoneNumber().trim()
                 if (normalized.isNotEmpty()) {
                     activity.messagesConfig.removeSafeNumber(normalized)
-                    if (!activity.messagesConfig.spamRatedNumbers.contains(normalized)) {
-                        MessageCategorizer.submitCommunityRating(activity, normalized, positive = false)
-                        activity.messagesConfig.addSpamRatedNumber(normalized)
-                    }
                 }
                 activity.addBlockedNumber(number)
             }
