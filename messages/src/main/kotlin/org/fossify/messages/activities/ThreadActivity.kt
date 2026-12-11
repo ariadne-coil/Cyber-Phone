@@ -35,9 +35,13 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MenuItem
 import android.view.View
+import android.widget.FrameLayout
 import android.widget.LinearLayout
+import androidx.appcompat.app.AlertDialog
+import androidx.emoji2.emojipicker.EmojiPickerView
 import android.widget.PopupWindow
 import android.widget.TextView
+import androidx.core.view.doOnLayout
 import androidx.core.view.setPadding
 import android.view.WindowManager
 import android.view.animation.OvershootInterpolator
@@ -120,6 +124,7 @@ import org.fossify.messages.adapters.ThreadAdapter
 import org.fossify.messages.databinding.ActivityThreadBinding
 import org.fossify.messages.databinding.ItemSelectedContactBinding
 import org.fossify.messages.dialogs.EditContactKeyDialog
+import org.fossify.messages.dialogs.GroupMessageSendDialog
 import org.fossify.messages.dialogs.InvalidNumberDialog
 import org.fossify.messages.dialogs.RenameConversationDialog
 import org.fossify.messages.dialogs.ScheduleMessageDialog
@@ -167,9 +172,11 @@ import org.fossify.commons.extensions.normalizePhoneNumber
 import org.fossify.messages.extensions.showWithAnimation
 import org.fossify.messages.extensions.subscriptionManagerCompat
 import org.fossify.messages.extensions.toArrayList
+import org.fossify.messages.extensions.toSortedMessages
 import org.fossify.messages.extensions.updateConversationArchivedStatus
 import org.fossify.messages.extensions.updateLastConversationMessage
 import org.fossify.messages.extensions.updateScheduledMessagesThreadId
+import org.fossify.messages.helpers.AudioPlayerManager
 import org.fossify.messages.helpers.CAPTURE_AUDIO_INTENT
 import org.fossify.messages.helpers.CAPTURE_PHOTO_INTENT
 import org.fossify.messages.helpers.CAPTURE_VIDEO_INTENT
@@ -200,6 +207,10 @@ import org.fossify.messages.helpers.EXTRA_WALLET_PAYMENT_REQUEST_TEXT
 import org.fossify.messages.helpers.EXTRA_WALLET_REQUEST_ACTION
 import org.fossify.messages.helpers.EXTRA_WALLET_SECURE_CHANNEL
 import org.fossify.messages.helpers.EXTRA_WALLET_TOKEN_TEXT
+import org.fossify.messages.helpers.AttachmentKind
+import android.view.ViewGroup
+import org.fossify.commons.extensions.getAlertDialogBuilder
+import org.fossify.commons.extensions.setupDialogStuff
 import org.fossify.messages.helpers.ReactionHelper
 import org.fossify.messages.helpers.ReactionType
 import org.fossify.messages.helpers.generateRandomId
@@ -244,12 +255,12 @@ class ThreadActivity : SimpleActivity() {
     private var currentSIMCardIndex = 0
     private var isActivityVisible = false
     private var refreshedSinceSent = false
-    private var threadItems = ArrayList<ThreadItem>()
+    private var threadItems: List<ThreadItem> = emptyList()
     private var bus: EventBus? = null
     private var conversation: Conversation? = null
     private var participants = ArrayList<SimpleContact>()
     private var privateContacts = ArrayList<SimpleContact>()
-    private var messages = ArrayList<Message>()
+    private var messages: List<Message> = emptyList()
     private val availableSIMCards = ArrayList<SIMCard>()
     private var pendingAttachmentsToSave: List<Attachment>? = null
     private var capturedImageUri: Uri? = null
@@ -262,9 +273,11 @@ class ThreadActivity : SimpleActivity() {
     private var hasIntentAutoSendTriggered = false
     private var isSpamThread = false
     private var reactionPopup: PopupWindow? = null
+    private var myReactionsByMessageId: Map<Long, String> = emptyMap()
     private var suppressReactionDismissForClick = false
 
     private var isScheduledMessage: Boolean = false
+    private var isGroupMessageConfirmationVisible = false
     private var messageToResend: Long? = null
     private var scheduledMessage: Message? = null
     private lateinit var scheduledDateTime: DateTime
@@ -372,6 +385,7 @@ class ThreadActivity : SimpleActivity() {
 
     override fun onStop() {
         super.onStop()
+        AudioPlayerManager.release()
         saveDraftMessage()
     }
 
@@ -475,19 +489,11 @@ class ThreadActivity : SimpleActivity() {
     }
 
     fun showReactionPicker(message: Message, anchor: View) {
-        if (isRecycleBin || message.body.isBlank()) {
+        if (isRecycleBin || reactionTarget(message) == null) {
             return
         }
         dismissReactionPicker()
         suppressReactionDismissForClick = true
-        val reactions = listOf(
-            ReactionType.LIKE,
-            ReactionType.LOVE,
-            ReactionType.LAUGH,
-            ReactionType.EMPHASIZE,
-            ReactionType.QUESTION,
-            ReactionType.DISLIKE
-        )
 
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -495,17 +501,37 @@ class ThreadActivity : SimpleActivity() {
             setPadding(resources.getDimensionPixelSize(R.dimen.tiny_margin))
         }
 
-        reactions.forEach { type ->
-            val emojiView = TextView(this).apply {
-                text = ReactionHelper.emojiFor(type)
+        val myReaction = myReactionsByMessageId[message.id]?.let { ReactionHelper.normalizeEmoji(it) }
+        fun addPickerItem(label: String, isSelected: Boolean, description: String?, onClick: () -> Unit) {
+            val itemView = TextView(this).apply {
+                text = label
                 textSize = 18f
+                contentDescription = description
                 setPadding(resources.getDimensionPixelSize(R.dimen.tiny_margin))
+                if (isSelected) {
+                    setBackgroundResource(R.drawable.item_reaction_background)
+                }
                 setOnClickListener {
-                    sendReaction(message, type)
                     dismissReactionPicker()
+                    onClick()
                 }
             }
-            container.addView(emojiView)
+            container.addView(itemView)
+        }
+
+        // Same tapbacks and order as iMessage, then "+" for any other emoji (iOS 18+).
+        ReactionType.TAPBACKS.forEach { type ->
+            addPickerItem(type.emoji, myReaction == ReactionHelper.normalizeEmoji(type.emoji), null) {
+                sendReaction(message, type, type.emoji)
+            }
+        }
+        val customReaction = myReaction?.takeIf { ReactionType.fromEmoji(it) == null }
+        addPickerItem(
+            label = customReaction?.let { myReactionsByMessageId[message.id] } ?: "➕",
+            isSelected = customReaction != null,
+            description = getString(R.string.add_reaction)
+        ) {
+            showEmojiReactionPicker(message)
         }
 
         val popup = PopupWindow(
@@ -530,26 +556,77 @@ class ThreadActivity : SimpleActivity() {
         suppressReactionDismissForClick = false
     }
 
-    private fun sendReaction(message: Message, reactionType: ReactionType) {
-        val text = message.body.trim()
-        if (text.isEmpty()) {
-            return
+    private fun showEmojiReactionPicker(message: Message) {
+        var dialog: AlertDialog? = null
+        val picker = EmojiPickerView(this).apply {
+            setOnEmojiPickedListener { item ->
+                dialog?.dismiss()
+                val type = ReactionType.fromEmoji(item.emoji) ?: ReactionType.CUSTOM
+                val emoji = if (type == ReactionType.CUSTOM) item.emoji else type.emoji
+                sendReaction(message, type, emoji)
+            }
         }
+        // EmojiPickerView sizes its emoji cells once, from the width its grid has when the first
+        // cell is created. Inside a dialog that can happen before the grid is measured (width 0),
+        // which yields a cell size of -1, i.e. MATCH_PARENT: every cell fills the grid, nothing
+        // is visible, and drawing a cell's ripple runs out of memory. AlertDialog also replaces a
+        // custom view's layout params, so the size can't be set on the picker directly. Add the
+        // picker to a wrapper only once the wrapper is laid out, with its exact size.
+        val pickerHeight = resources.getDimensionPixelSize(R.dimen.emoji_reaction_picker_height)
+        val pickerContainer = FrameLayout(this).apply {
+            minimumHeight = pickerHeight
+            doOnLayout { container ->
+                (container as ViewGroup).addView(
+                    picker,
+                    FrameLayout.LayoutParams(container.width, pickerHeight)
+                )
+            }
+        }
+        getAlertDialogBuilder()
+            .setNegativeButton(org.fossify.commons.R.string.cancel, null)
+            .apply {
+                setupDialogStuff(pickerContainer, this, R.string.add_reaction) { alertDialog ->
+                    dialog = alertDialog
+                }
+            }
+    }
+
+    /** Quoted text of the message, or the kind of its first attachment when it has no text. */
+    private fun reactionTarget(message: Message): Pair<String?, AttachmentKind?>? {
+        val text = message.body.trim()
+        if (text.isNotEmpty()) {
+            return text to null
+        }
+        val attachment = message.attachment?.attachments?.firstOrNull() ?: return null
+        return null to AttachmentKind.fromMimetype(attachment.mimetype)
+    }
+
+    /** Sends [emoji] as a reaction, or removes it if it's already my reaction (like iMessage). */
+    private fun sendReaction(message: Message, reactionType: ReactionType, emoji: String) {
+        val (targetText, targetAttachment) = reactionTarget(message) ?: return
+        val current = myReactionsByMessageId[message.id]
+        val isRemoval = current != null &&
+            ReactionHelper.normalizeEmoji(current) == ReactionHelper.normalizeEmoji(emoji)
         val addresses = participants.getAddresses()
         val subscriptionId = availableSIMCards.getOrNull(currentSIMCardIndex)?.subscriptionId
             ?: SmsManager.getDefaultSmsSubscriptionId()
-        val reactionMessage = ReactionHelper.buildTapback(reactionType, text)
+        val reactionMessage = ReactionHelper.buildTapback(
+            type = reactionType,
+            emoji = emoji,
+            targetText = targetText,
+            targetAttachment = targetAttachment,
+            isRemoval = isRemoval
+        )
         sendMessageCompat(reactionMessage, addresses, subscriptionId, emptyList())
         ensureBackgroundThread {
-            val sender = ReactionHelper.SENDER_ME
             ReactionHelper.applyTapback(
                 context = this,
                 targetMessageId = message.id,
                 threadId = message.threadId,
-                sender = sender,
+                sender = ReactionHelper.SENDER_ME,
                 isMine = true,
-                type = reactionType,
-                isRemoval = false
+                emoji = emoji,
+                isRemoval = isRemoval
             )
             runOnUiThread {
                 updateReactionMap(getOrCreateThreadAdapter())
@@ -901,26 +978,26 @@ class ThreadActivity : SimpleActivity() {
                     } else {
                         messagesDB.getThreadMessages(threadId)
                     }
-                }.toMutableList() as ArrayList<Message>
+                }
             } catch (e: Exception) {
-                ArrayList()
+                emptyList()
             }
             if (messages.size > THREAD_INITIAL_LOAD_LIMIT) {
-                messages = ArrayList(messages.takeLast(THREAD_INITIAL_LOAD_LIMIT))
+                messages = messages.takeLast(THREAD_INITIAL_LOAD_LIMIT)
             }
-            messages = ArrayList(messages.map { message ->
+            messages = messages.map { message ->
                 val displayResult = E2eManager.getDisplayResult(this, message.threadId, message.body, message.date.toLong())
                 if (displayResult.shouldPersist && displayResult.body != message.body) {
                     messagesDB.updateBody(message.id, displayResult.body)
                 }
                 message.copy(body = displayResult.body)
-            })
+            }
             clearExpiredScheduledMessages(threadId, messages)
-            messages.removeAll { it.isScheduled && it.millis() < System.currentTimeMillis() }
-
-            messages.sortBy { it.date }
+            messages = messages
+                .filterNot { it.isScheduled && it.millis() < System.currentTimeMillis() }
+                .toSortedMessages()
             if (messages.size > MESSAGES_LIMIT) {
-                messages = ArrayList(messages.takeLast(MESSAGES_LIMIT))
+                messages = messages.takeLast(MESSAGES_LIMIT)
             }
 
             setupParticipants()
@@ -959,25 +1036,27 @@ class ThreadActivity : SimpleActivity() {
                 return
             }
         }
+        val privateCursor = getMyContactsCursor(favoritesOnly = false, withPhoneNumbersOnly = true)
         ensureBackgroundThread {
-            val privateCursor = getMyContactsCursor(favoritesOnly = false, withPhoneNumbersOnly = true)
             privateContacts = MyContactsContentProvider.getSimpleContacts(this, privateCursor)
 
-            val cachedMessagesCode = messages.clone().hashCode()
+            val cachedMessagesCode = messages.hashCode()
             if (!isRecycleBin) {
                 messages = getMessages(threadId)
                 if (config.useRecycleBin) {
                     val recycledMessages = messagesDB.getThreadMessagesFromRecycleBin(threadId)
                     messages = messages.filterNotInByKey(recycledMessages) { it.getStableId() }
                 }
+                messages = messages.toSortedMessages()
             }
 
+            val providerParticipantsChanged = reconcileProviderParticipants()
             val hasParticipantWithoutName = participants.any { contact ->
                 contact.phoneNumbers.map { it.normalizedNumber }.contains(contact.name)
             }
 
             try {
-                if (participants.isNotEmpty() && messages.hashCode() == cachedMessagesCode && !hasParticipantWithoutName) {
+                if (canReuseLoadedThread(providerParticipantsChanged, cachedMessagesCode, hasParticipantWithoutName)) {
                     setupAdapter()
                     runOnUiThread { callback() }
                     return@ensureBackgroundThread
@@ -1009,24 +1088,30 @@ class ThreadActivity : SimpleActivity() {
 
             if (participants.isEmpty()) {
                 val name = intent.getStringExtra(THREAD_TITLE) ?: ""
-                val number = intent.getStringExtra(THREAD_NUMBER)
-                if (number == null) {
+                val numbers = getPhoneNumbersFromIntent()
+                if (numbers.isEmpty()) {
                     toast(org.fossify.commons.R.string.unknown_error_occurred)
                     finish()
                     return@ensureBackgroundThread
                 }
 
-                val phoneNumber = PhoneNumber(number, 0, "", number)
-                val contact = SimpleContact(
-                    rawId = 0,
-                    contactId = 0,
-                    name = name,
-                    photoUri = "",
-                    phoneNumbers = arrayListOf(phoneNumber),
-                    birthdays = ArrayList(),
-                    anniversaries = ArrayList()
-                )
-                participants.add(contact)
+                numbers.forEachIndexed { index, number ->
+                    // Upstream uses number.hashCode() here. The fork's E2E code treats a positive
+                    // rawId/contactId as a saved contact, so keep 0 for one number and use distinct
+                    // negative ids for a group.
+                    val placeholderId = if (numbers.size == 1) 0 else -(index + 1)
+                    val phoneNumber = PhoneNumber(number, 0, "", number)
+                    val contact = SimpleContact(
+                        rawId = placeholderId,
+                        contactId = placeholderId,
+                        name = if (numbers.size == 1) name.ifBlank { number } else number,
+                        photoUri = "",
+                        phoneNumbers = arrayListOf(phoneNumber),
+                        birthdays = ArrayList(),
+                        anniversaries = ArrayList()
+                    )
+                    participants.add(contact)
+                }
             }
 
             if (!isRecycleBin) {
@@ -1043,6 +1128,18 @@ class ThreadActivity : SimpleActivity() {
                 callback()
             }
         }
+    }
+
+    private fun canReuseLoadedThread(
+        providerParticipantsChanged: Boolean,
+        cachedMessagesCode: Int,
+        hasParticipantWithoutName: Boolean,
+    ): Boolean {
+        if (providerParticipantsChanged || participants.isEmpty() || hasParticipantWithoutName) {
+            return false
+        }
+
+        return messages.hashCode() == cachedMessagesCode
     }
 
     private fun getOrCreateThreadAdapter(): ThreadAdapter {
@@ -1070,9 +1167,10 @@ class ThreadActivity : SimpleActivity() {
     }
 
     private fun setupAdapter() {
-        threadItems = getThreadItems()
+        val latestThreadItems = getThreadItems()
 
         runOnUiThread {
+            threadItems = latestThreadItems
             refreshMenuItems()
             val layoutManager = LinearLayoutManager(this).apply {
                 stackFromEnd = true
@@ -1082,7 +1180,7 @@ class ThreadActivity : SimpleActivity() {
             val lastPosition = existingAdapter?.itemCount?.minus(1) ?: -1
             val lastVisiblePosition = layoutManager.findLastVisibleItemPosition()
             val shouldScrollToBottom =
-                existingAdapter?.currentList?.lastOrNull() != threadItems.lastOrNull() &&
+                existingAdapter?.currentList?.lastOrNull() != latestThreadItems.lastOrNull() &&
                     lastPosition != -1 &&
                     lastPosition - lastVisiblePosition == 1
 
@@ -1099,7 +1197,7 @@ class ThreadActivity : SimpleActivity() {
             binding.threadMessagesList.setRecycledViewPool(RecyclerView.RecycledViewPool())
             binding.threadMessagesList.swapAdapter(adapter, true)
             updateReactionMap(adapter)
-            adapter.updateMessages(threadItems, if (shouldScrollToBottom) lastPosition else -1)
+            adapter.updateMessages(latestThreadItems, if (shouldScrollToBottom) lastPosition else -1)
         }
 
         SimpleContactsHelper(this).getAvailableContacts(false) { contacts ->
@@ -1189,17 +1287,24 @@ class ThreadActivity : SimpleActivity() {
         toRecycleBin: Boolean,
         fromRecycleBin: Boolean,
     ) {
+        val messagesToRemoveSet = messagesToRemove.toSet()
         val deletePosition = threadItems.indexOf(messagesToRemove.first())
-        messages.removeAll(messagesToRemove.toSet())
-        threadItems = getThreadItems()
+        messages = messages.toSortedMessages()
+            .filterNot { it in messagesToRemoveSet }
+        val latestThreadItems = getThreadItems()
+        val hasMessages = messages.isNotEmpty()
 
         runOnUiThread {
-            if (messages.isEmpty()) {
+            messagesToRemove.forEach { message ->
+                message.attachment?.attachments?.forEach { AudioPlayerManager.release(it.getUri()) }
+            }
+            threadItems = latestThreadItems
+            if (!hasMessages) {
                 finish()
             } else {
                 getOrCreateThreadAdapter().apply {
                     updateReactionMap(this)
-                    updateMessages(threadItems, scrollPosition = deletePosition)
+                    updateMessages(latestThreadItems, scrollPosition = deletePosition)
                     finishActMode()
                 }
             }
@@ -1244,26 +1349,28 @@ class ThreadActivity : SimpleActivity() {
             loadingOlderMessages = true
             isJumpingToMessage = true
 
-            var cutoff = messages.firstOrNull()?.date ?: Int.MAX_VALUE
+            var cutoff = messages.toSortedMessages().firstOrNull()?.date ?: Int.MAX_VALUE
             var found = false
             var loops = 0
 
             // not the best solution, but this will do for now.
             while (!found && !allMessagesFetched) {
                 if (fetchOlderMessages(cutoff).isEmpty() || loops >= 1000) break
-                cutoff = messages.first().date
-                found = messages.any { it.id == messageId }
+                val messageSnapshot = messages.toSortedMessages()
+                cutoff = messageSnapshot.first().date
+                found = messageSnapshot.any { it.id == messageId }
                 loops++
             }
 
-            threadItems = getThreadItems()
+            val latestThreadItems = getThreadItems()
             runOnUiThread {
+                threadItems = latestThreadItems
                 loadingOlderMessages = false
-                val index = threadItems.indexOfFirst { (it as? Message)?.id == messageId }
+                val index = latestThreadItems.indexOfFirst { (it as? Message)?.id == messageId }
                 getOrCreateThreadAdapter().apply {
                     updateReactionMap(this)
                 }.updateMessages(
-                    newMessages = threadItems, scrollPosition = index, smoothScroll = true
+                    newMessages = latestThreadItems, scrollPosition = index, smoothScroll = true
                 )
                 isJumpingToMessage = false
             }
@@ -1279,31 +1386,34 @@ class ThreadActivity : SimpleActivity() {
     }
 
     private fun loadMoreMessages() {
-        if (messages.isEmpty() || allMessagesFetched || loadingOlderMessages) return
+        val messageSnapshot = messages.toSortedMessages()
+        if (messageSnapshot.isEmpty() || allMessagesFetched || loadingOlderMessages) return
         loadingOlderMessages = true
-        val cutoff = messages.first().date
+        val cutoff = messageSnapshot.first().date
         ensureBackgroundThread {
             fetchOlderMessages(cutoff)
-            threadItems = getThreadItems()
+            val latestThreadItems = getThreadItems()
             runOnUiThread {
+                threadItems = latestThreadItems
                 loadingOlderMessages = false
                 getOrCreateThreadAdapter().apply {
                     updateReactionMap(this)
-                }.updateMessages(threadItems)
+                }.updateMessages(latestThreadItems)
             }
         }
     }
 
     private fun fetchOlderMessages(cutoff: Int): List<Message> {
-        val older = getMessages(threadId, cutoff)
-            .filterNotInByKey(messages) { it.getStableId() }
+        val olderFromProvider = getMessages(threadId, cutoff)
+        val messageSnapshot = messages.toSortedMessages()
+        val older = olderFromProvider.filterNotInByKey(messageSnapshot) { it.getStableId() }
 
         if (older.isEmpty()) {
             allMessagesFetched = true
             return older
         }
 
-        messages.addAll(0, older)
+        messages = (older + messageSnapshot).toSortedMessages()
         return older
     }
 
@@ -1448,6 +1558,7 @@ class ThreadActivity : SimpleActivity() {
                     hideKeyboard()
                     Intent(this@ThreadActivity, ThreadActivity::class.java).apply {
                         putExtra(THREAD_ID, newThreadId)
+                        putExtra(THREAD_NUMBER, Gson().toJson(numbers))
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                         startActivity(this)
                     }
@@ -1507,6 +1618,33 @@ class ThreadActivity : SimpleActivity() {
         }
     }
 
+    private fun hasOnlyScheduledMessages(): Boolean {
+        return messages.isNotEmpty() && messages.all { it.isScheduled }
+    }
+
+    private fun getProviderThreadParticipants(): ArrayList<SimpleContact>? {
+        // Mesh threads have no telephony thread to read participants from.
+        if (isRecycleBin || threadId <= 0L || hasOnlyScheduledMessages() || isMeshThread()) {
+            return null
+        }
+
+        return getThreadParticipants(threadId, null).takeIf { it.isNotEmpty() }
+    }
+
+    private fun reconcileProviderParticipants(): Boolean {
+        val providerParticipants = getProviderThreadParticipants() ?: return false
+        val participantsChanged = participants.getAddresses() != providerParticipants.getAddresses()
+        participants = providerParticipants
+
+        if (participantsChanged) {
+            runOnUiThread {
+                maybeDisableShortCodeReply()
+            }
+        }
+
+        return participantsChanged
+    }
+
     private fun setupParticipants() {
         if (participants.isEmpty()) {
             participants = if (messages.isEmpty()) {
@@ -1514,7 +1652,7 @@ class ThreadActivity : SimpleActivity() {
                 val participants = getThreadParticipants(threadId, null)
                 fixParticipantNumbers(participants, intentNumbers)
             } else {
-                messages.first().participants
+                getProviderThreadParticipants() ?: messages.first().participants
             }
             runOnUiThread {
                 maybeDisableShortCodeReply()
@@ -1889,14 +2027,24 @@ class ThreadActivity : SimpleActivity() {
         }
     }
 
+    private fun shouldShowThreadDateTime(
+        message: Message,
+        prevDateTime: Int,
+        prevSIMId: Int,
+    ): Boolean {
+        val isSentFromDifferentKnownSIM =
+            prevSIMId != -1 && message.subscriptionId != -1 && prevSIMId != message.subscriptionId
+        return message.date - prevDateTime > MIN_DATE_TIME_DIFF_SECS || isSentFromDifferentKnownSIM
+    }
+
     @SuppressLint("MissingPermission")
-    private fun getThreadItems(): ArrayList<ThreadItem> {
-        val items = ArrayList<ThreadItem>()
+    private fun getThreadItems(): List<ThreadItem> {
         if (isFinishing) {
-            return items
+            return emptyList()
         }
 
-        messages.sortBy { it.date }
+        val messageSnapshot = messages.toSortedMessages()
+        val items = ArrayList<ThreadItem>()
 
         val subscriptionIdToSimId = HashMap<Int, String>()
         subscriptionIdToSimId[-1] = "?"
@@ -1907,14 +2055,12 @@ class ThreadActivity : SimpleActivity() {
         var prevDateTime = 0
         var prevSIMId = -2
         var hadUnreadItems = false
-        val cnt = messages.size
+        val cnt = messageSnapshot.size
         for (i in 0 until cnt) {
-            val message = messages.getOrNull(i) ?: continue
+            val message = messageSnapshot.getOrNull(i) ?: continue
             // do not show the date/time above every message, only if the difference between the 2 messages is at least MIN_DATE_TIME_DIFF_SECS,
             // or if the message is sent from a different SIM
-            val isSentFromDifferentKnownSIM =
-                prevSIMId != -1 && message.subscriptionId != -1 && prevSIMId != message.subscriptionId
-            if (message.date - prevDateTime > MIN_DATE_TIME_DIFF_SECS || isSentFromDifferentKnownSIM) {
+            if (shouldShowThreadDateTime(message, prevDateTime, prevSIMId)) {
                 val simCardID = subscriptionIdToSimId[message.subscriptionId] ?: "?"
                 items.add(ThreadDateTime(message.date, simCardID))
                 prevDateTime = message.date
@@ -1956,6 +2102,7 @@ class ThreadActivity : SimpleActivity() {
     private fun updateReactionMap(adapter: ThreadAdapter) {
         val messageIds = messages.map { it.id }
         if (messageIds.isEmpty()) {
+            myReactionsByMessageId = emptyMap()
             adapter.setReactions(emptyMap())
             return
         }
@@ -1968,9 +2115,13 @@ class ThreadActivity : SimpleActivity() {
             val map = reactions
                 .groupBy { it.messageId }
                 .mapValues { entry ->
-                    entry.value.map { it.emoji }.distinct().joinToString(" ")
+                    entry.value.map { it.emoji }.distinctBy { ReactionHelper.normalizeEmoji(it) }.joinToString(" ")
                 }
+            val mine = reactions
+                .filter { it.sender == ReactionHelper.SENDER_ME }
+                .associate { it.messageId to it.emoji }
             runOnUiThread {
+                myReactionsByMessageId = mine
                 adapter.setReactions(map)
             }
         }
@@ -2341,9 +2492,31 @@ class ThreadActivity : SimpleActivity() {
 
         if (isScheduledMessage) {
             sendScheduledMessage(text, subscriptionId)
-        } else {
+        } else if (!confirmGroupMessageSendIfNeeded()) {
             sendNormalMessage(text, subscriptionId)
         }
+    }
+
+    private fun confirmGroupMessageSendIfNeeded(): Boolean {
+        if (config.isGroupMessageMmsPreferenceResolved ||
+            participants.getAddresses().distinct().size < 2
+        ) {
+            return false
+        }
+        if (isGroupMessageConfirmationVisible) {
+            return true
+        }
+
+        isGroupMessageConfirmationVisible = true
+        GroupMessageSendDialog(
+            activity = this,
+            callback = { sendAsGroupMms ->
+                config.sendGroupMessageMMS = sendAsGroupMms
+                sendMessage()
+            },
+            onDismiss = { isGroupMessageConfirmationVisible = false }
+        )
+        return true
     }
 
     private fun sendMeshMessage(text: String) {
@@ -2503,6 +2676,10 @@ class ThreadActivity : SimpleActivity() {
             return
         }
 
+        if (confirmGroupMessageSendIfNeeded()) {
+            return
+        }
+
         refreshedSinceSent = false
         try {
             ensureBackgroundThread {
@@ -2551,8 +2728,9 @@ class ThreadActivity : SimpleActivity() {
             refreshedSinceSent = false
             sendMessageCompat(text, addresses, subscriptionId, attachments, messageToResend)
             ensureBackgroundThread {
+                val existingMessages = messages.toSortedMessages()
                 val messages = getMessages(threadId, limit = maxOf(1, attachments.size))
-                    .filterNotInByKey(messages) { it.getStableId() }
+                    .filterNotInByKey(existingMessages) { it.getStableId() }
                 for (message in messages) {
                     insertOrUpdateMessage(message)
                 }
@@ -2578,15 +2756,18 @@ class ThreadActivity : SimpleActivity() {
     }
 
     private fun insertOrUpdateMessage(message: Message) {
-        if (messages.map { it.id }.contains(message.id)) {
-            val messageToReplace = messages.find { it.id == message.id }
-            messages[messages.indexOf(messageToReplace)] = message
+        val updatedMessages = messages.toSortedMessages().toMutableList()
+        val messageIndex = updatedMessages.indexOfFirst { it.id == message.id }
+        if (messageIndex != -1) {
+            updatedMessages[messageIndex] = message
         } else {
-            messages.add(message)
+            updatedMessages.add(message)
         }
+        messages = updatedMessages.toSortedMessages()
 
         val newItems = getThreadItems()
         runOnUiThread {
+            threadItems = newItems
             getOrCreateThreadAdapter().apply {
                 updateReactionMap(this)
             }.updateMessages(newItems, newItems.lastIndex)
@@ -2741,7 +2922,9 @@ class ThreadActivity : SimpleActivity() {
             notificationManager.cancel(threadId.hashCode())
         }
 
-        val lastMaxId = messages.filterNot { it.isScheduled }.maxByOrNull { it.id }?.id ?: 0L
+        val messageSnapshot = messages.toSortedMessages()
+        val lastMaxId = messageSnapshot.filterNot { it.isScheduled }.maxByOrNull { it.id }?.id ?: 0L
+        val providerParticipantsChanged = reconcileProviderParticipants()
         val meshThread = isMeshThread()
         val newThreadId = if (meshThread) {
             threadId
@@ -2749,11 +2932,11 @@ class ThreadActivity : SimpleActivity() {
             getThreadId(participants.getAddresses().toSet())
         }
         val newMessages = getMessages(newThreadId, includeScheduledMessages = false)
-        if (messages.isNotEmpty() && messages.all { it.isScheduled } && newMessages.isNotEmpty()) {
+        if (messageSnapshot.isNotEmpty() && messageSnapshot.all { it.isScheduled } && newMessages.isNotEmpty()) {
             // update scheduled messages with real thread id
             threadId = newThreadId
             updateScheduledMessagesThreadId(
-                messages = messages.filter { it.threadId != threadId },
+                messages = messageSnapshot.filter { it.threadId != threadId },
                 newThreadId = threadId
             )
         }
@@ -2766,7 +2949,7 @@ class ThreadActivity : SimpleActivity() {
                 val recycledMessages = messagesDB.getThreadMessagesFromRecycleBin(threadId).toSet()
                 removeAll(recycledMessages)
             }
-        }
+        }.toSortedMessages()
 
         messages.filter { !it.isScheduled && !it.isReceivedMessage() && it.id > lastMaxId }
             .forEach { latestMessage ->
@@ -2775,6 +2958,9 @@ class ThreadActivity : SimpleActivity() {
 
         setupAdapter()
         runOnUiThread {
+            if (providerParticipantsChanged) {
+                setupThreadTitle()
+            }
             setupSIMSelector()
         }
     }
@@ -2817,7 +3003,8 @@ class ThreadActivity : SimpleActivity() {
                 TYPE_DELETE -> cancelScheduledMessageAndRefresh(message.id)
                 TYPE_EDIT -> editScheduledMessage(message)
                 TYPE_SEND -> {
-                    messages.removeAll { message.id == it.id }
+                    messages = messages.toSortedMessages()
+                        .filterNot { message.id == it.id }
                     extractAttachments(message)
                     sendNormalMessage(message.body, message.subscriptionId)
                     cancelScheduledMessageAndRefresh(message.id)
@@ -2845,6 +3032,9 @@ class ThreadActivity : SimpleActivity() {
     }
 
     private fun cancelScheduledMessageAndRefresh(messageId: Long) {
+        messages.firstOrNull { it.id == messageId && it.isScheduled }?.attachment?.attachments?.forEach {
+            AudioPlayerManager.release(it.getUri())
+        }
         ensureBackgroundThread {
             deleteScheduledMessage(messageId)
             cancelScheduleSendPendingIntent(messageId)

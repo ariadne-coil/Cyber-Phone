@@ -14,6 +14,9 @@ interface MessageReactionsDao {
     @Query("SELECT * FROM message_reactions WHERE message_id IN (:messageIds)")
     fun getByMessageIds(messageIds: List<Long>): List<MessageReaction>
 
+    @Query("SELECT * FROM message_reactions WHERE message_id = :messageId AND sender = :sender LIMIT 1")
+    fun get(messageId: Long, sender: String): MessageReaction?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun insert(item: MessageReaction)
 

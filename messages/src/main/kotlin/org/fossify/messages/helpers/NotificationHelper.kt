@@ -47,6 +47,7 @@ class NotificationHelper(private val context: Context) {
     @SuppressLint("NewApi")
     fun showMessageNotification(
         messageId: Long,
+        isMms: Boolean,
         address: String,
         body: String,
         threadId: Long,
@@ -89,6 +90,7 @@ class NotificationHelper(private val context: Context) {
         val deleteSmsIntent = Intent(context, DeleteSmsReceiver::class.java).apply {
             putExtra(THREAD_ID, threadId)
             putExtra(MESSAGE_ID, messageId)
+            putExtra(IS_MMS, isMms)
         }
         val deleteSmsPendingIntent =
             PendingIntent.getBroadcast(

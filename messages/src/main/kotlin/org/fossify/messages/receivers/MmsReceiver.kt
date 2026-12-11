@@ -12,6 +12,7 @@ import org.fossify.commons.helpers.ensureBackgroundThread
 import org.fossify.messages.R
 import org.fossify.messages.extensions.getConversations
 import org.fossify.messages.extensions.getLatestMMS
+import org.fossify.messages.extensions.getMMS
 import org.fossify.messages.extensions.getMessages
 import org.fossify.messages.extensions.getNameFromAddress
 import org.fossify.messages.extensions.insertOrUpdateConversation
@@ -40,9 +41,14 @@ class MmsReceiver : MmsReceivedReceiver() {
         return false
     }
 
-    override fun onMessageReceived(context: Context, messageUri: Uri) {
-        val mms = context.getLatestMMS() ?: return
-        val address = mms.getSender()?.phoneNumbers?.firstOrNull()?.normalizedNumber ?: ""
+    override fun onMessageReceived(context: Context, messageUri: Uri?) {
+        val mms = if (messageUri != null) {
+            context.getMMS(messageUri)
+        } else {
+            context.getLatestMMS()
+        } ?: return
+
+        val address = mms.getSender()?.phoneNumbers?.firstOrNull()?.normalizedNumber ?: mms.senderPhoneNumber
         val size = context.resources.getDimension(R.dimen.notification_large_icon_size).toInt()
         ensureBackgroundThread {
             handleMmsMessage(context, mms, size, address)
@@ -87,20 +93,20 @@ class MmsReceiver : MmsReceivedReceiver() {
             allowAutoReply = true
         )
         val tapback = ReactionHelper.parseTapback(displayBody)
-        if (tapback != null) {
-            val sender = address
-            val target = ReactionHelper.findTargetMessage(context.getMessages(mms.threadId), tapback.targetText, false)
-            if (target != null) {
-                ReactionHelper.applyTapback(
-                    context = context,
-                    targetMessageId = target.id,
-                    threadId = target.threadId,
-                    sender = sender,
-                    isMine = false,
-                    type = tapback.type,
-                    isRemoval = tapback.isRemoval
-                )
-            }
+        val tapbackTarget = tapback?.let {
+            ReactionHelper.findTargetMessage(context.getMessages(mms.threadId), it, preferReceived = false)
+        }
+        // A reaction with no matching message falls through and is delivered as a normal text.
+        if (tapback != null && tapbackTarget != null) {
+            ReactionHelper.applyTapback(
+                context = context,
+                targetMessageId = tapbackTarget.id,
+                threadId = tapbackTarget.threadId,
+                sender = address,
+                isMine = false,
+                emoji = tapback.emoji,
+                isRemoval = tapback.isRemoval
+            )
             context.markMessageRead(mms.id, isMMS = true)
             refreshMessages()
             refreshConversations()
@@ -111,6 +117,7 @@ class MmsReceiver : MmsReceivedReceiver() {
         if (!isBlocked && category != org.fossify.messages.helpers.MessageCategory.SPAM) {
             context.showReceivedMessageNotification(
                 messageId = mms.id,
+                isMms = true,
                 address = address,
                 senderName = senderName,
                 body = displayBody,

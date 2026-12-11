@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.telecom.DisconnectCause
 import android.telecom.PhoneAccount
 import android.telecom.TelecomManager
+import org.fossify.mesh.MeshService
 import org.fossify.mesh.call.MeshCallQuality
 import org.fossify.mesh.call.MeshCallRouter
 import org.fossify.mesh.lxmf.LxmfAddress
@@ -118,6 +119,9 @@ object MeshCallController : MeshCallRouter.Listener {
         val key = RnsHex.encode(sessionId)
         val state = sessions.remove(key) ?: return
         state.audioEngine?.stop()
+        if (sessions.values.none { it.audioEngine != null }) {
+            appContext?.let { MeshService.setCallAudioActive(it, false) }
+        }
         state.connection?.setDisconnected(cause)
         state.connection?.destroy()
     }
@@ -129,6 +133,7 @@ object MeshCallController : MeshCallRouter.Listener {
             MeshCallRouter.sendAudioFrame(state.session.sessionId, seq, frame)
         }
         state.audioEngine = engine
+        appContext?.let { MeshService.setCallAudioActive(it, true) }
         val started = try {
             engine.start()
         } catch (_: Exception) {
@@ -136,6 +141,9 @@ object MeshCallController : MeshCallRouter.Listener {
         }
         if (!started) {
             state.audioEngine = null
+            if (sessions.values.none { it.audioEngine != null }) {
+                appContext?.let { MeshService.setCallAudioActive(it, false) }
+            }
             return false
         }
         return true

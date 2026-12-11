@@ -118,8 +118,5 @@
     <string name="manage_blocked_keywords">Upravljanje blokiranih ključnih besed</string>
     <string name="unarchive">Vrni iz arhiva</string>
     <string name="keyword">Ključna beseda</string>
-    <string name="sim_card_not_available">Kartica SIM ni na voljo</string>
     <string name="invalid_short_code">Ni mogoče odgovoriti na kratke kode, kot je ta</string>
-    <string name="unknown_error_occurred_sending_message">Sporočila ni bilo mogoče poslati, koda napake: %d</string>
-    <string name="carrier_send_error">Sporočila ni bilo mogoče poslati, napaka operaterja</string>
 </resources>

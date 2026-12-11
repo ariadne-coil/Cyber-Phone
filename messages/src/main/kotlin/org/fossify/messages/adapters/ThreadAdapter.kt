@@ -40,10 +40,12 @@ import org.fossify.commons.extensions.formatDateOrTime
 import org.fossify.commons.extensions.getContrastColor
 import org.fossify.commons.extensions.getProperPrimaryColor
 import org.fossify.commons.extensions.getTextSize
+import org.fossify.commons.extensions.getTimeFormat
 import org.fossify.commons.extensions.shareTextIntent
 import org.fossify.commons.extensions.showErrorToast
 import org.fossify.commons.extensions.toast
 import org.fossify.commons.extensions.usableScreenSize
+import org.fossify.commons.helpers.FontHelper
 import org.fossify.commons.helpers.SimpleContactsHelper
 import org.fossify.commons.helpers.ensureBackgroundThread
 import org.fossify.commons.views.MyRecyclerView
@@ -54,6 +56,7 @@ import org.fossify.messages.activities.ThreadActivity
 import org.fossify.messages.activities.VCardViewerActivity
 import org.fossify.messages.databinding.ItemAttachmentDocumentBinding
 import org.fossify.messages.databinding.ItemAttachmentImageBinding
+import org.fossify.messages.databinding.ItemAttachmentAudioBinding
 import org.fossify.messages.databinding.ItemAttachmentVcardBinding
 import org.fossify.messages.databinding.ItemMessageBinding
 import org.fossify.messages.databinding.ItemThreadDateTimeBinding
@@ -66,6 +69,7 @@ import org.fossify.messages.dialogs.SelectTextDialog
 import org.fossify.messages.extensions.config
 import org.fossify.messages.extensions.getContactFromAddress
 import org.fossify.messages.extensions.isImageMimeType
+import org.fossify.messages.extensions.isPlayableAudioMimeType
 import org.fossify.messages.extensions.isVCardMimeType
 import org.fossify.messages.extensions.isVideoMimeType
 import org.fossify.messages.extensions.launchViewIntent
@@ -91,6 +95,7 @@ import org.fossify.messages.helpers.WALLET_REQUEST_ACTION_DENY
 import org.fossify.messages.helpers.E2eManager
 import org.fossify.messages.helpers.WalletPaymentRequestStateManager
 import org.fossify.messages.helpers.generateStableId
+import org.fossify.messages.helpers.setupAudio
 import org.fossify.messages.helpers.setupDocumentPreview
 import org.fossify.messages.helpers.setupVCardPreview
 import org.fossify.messages.helpers.WalletTokenParser
@@ -105,6 +110,7 @@ import org.fossify.messages.models.ThreadItem.ThreadSent
 import java.text.DateFormat
 import java.text.NumberFormat
 import java.util.Date
+import org.joda.time.DateTime
 
 class ThreadAdapter(
     activity: SimpleActivity,
@@ -247,10 +253,19 @@ class ThreadAdapter(
 
     private fun copyToClipboard() {
         val selectedMessages = getSelectedItems().filterIsInstance<Message>()
-        val textToCopy = selectedMessages
-            .mapNotNull { message -> message.body.takeIf { it.isNotEmpty() } }
-            .joinToString("\n\n")
-        
+        if (selectedMessages.isEmpty()) return
+
+        val textToCopy = if (selectedMessages.size == 1) {
+            selectedMessages.first().body
+        } else {
+            selectedMessages.filter { it.body.isNotEmpty() }.joinToString("\n\n") { message ->
+                val format = "${activity.config.dateFormat}, ${activity.getTimeFormat()}"
+                val dateTime = DateTime(message.millis()).toString(format)
+                val sender = if (message.isReceivedMessage()) message.senderName else activity.getString(R.string.me)
+                "[$dateTime] $sender: ${message.body}"
+            }
+        }
+
         if (textToCopy.isNotEmpty()) {
             activity.copyToClipboard(textToCopy)
         }
@@ -362,7 +377,7 @@ class ThreadAdapter(
     private fun isThreadDateTime(position: Int) = currentList.getOrNull(position) is ThreadDateTime
 
     fun updateMessages(
-        newMessages: ArrayList<ThreadItem>,
+        newMessages: List<ThreadItem>,
         scrollPosition: Int = -1,
         smoothScroll: Boolean = false
     ) {
@@ -405,13 +420,15 @@ class ThreadAdapter(
                 setupSentMessageView(messageBinding = this, message = message)
             }
 
+            threadMessageAttachmentsHolder.removeAllViews()
             if (message.attachment?.attachments?.isNotEmpty() == true) {
                 threadMessageAttachmentsHolder.beVisible()
-                threadMessageAttachmentsHolder.removeAllViews()
                 for (attachment in message.attachment.attachments) {
                     val mimetype = attachment.mimetype
                     when {
                         mimetype.isImageMimeType() || mimetype.isVideoMimeType() -> setupImageView(holder, binding = this, message, attachment)
+                        mimetype.isPlayableAudioMimeType() ->
+                            setupAudioView(holder, threadMessageAttachmentsHolder, message, attachment)
                         mimetype.isVCardMimeType() -> setupVCardView(holder, threadMessageAttachmentsHolder, message, attachment)
                         else -> setupFileView(holder, threadMessageAttachmentsHolder, message, attachment)
                     }
@@ -788,7 +805,7 @@ class ThreadAdapter(
                 setLinkTextColor(contrastColor)
 
                 if (message.isScheduled) {
-                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.ITALIC)
+                    typeface = Typeface.create(FontHelper.getTypeface(activity), Typeface.ITALIC)
                     val scheduledDrawable = AppCompatResources.getDrawable(activity, org.fossify.commons.R.drawable.ic_clock_vector)?.apply {
                         applyColorFilter(contrastColor)
                         val size = lineHeight
@@ -797,7 +814,7 @@ class ThreadAdapter(
 
                     setCompoundDrawables(null, null, scheduledDrawable, null)
                 } else {
-                    typeface = Typeface.DEFAULT
+                    typeface = FontHelper.getTypeface(activity)
                     setCompoundDrawables(null, null, null, null)
                 }
             }
@@ -882,6 +899,21 @@ class ThreadAdapter(
             holder.viewLongClicked()
             true
         }
+    }
+
+    private fun setupAudioView(holder: ViewHolder, parent: LinearLayout, message: Message, attachment: Attachment) {
+        val audioView = ItemAttachmentAudioBinding.inflate(layoutInflater).apply {
+            setupAudio(
+                uri = attachment.getUri(),
+                onOpenWith = {
+                    activity.launchViewIntent(attachment.getUri(), attachment.mimetype, attachment.filename)
+                },
+                onSelect = { holder.viewClicked(message) },
+                onLongClick = { holder.viewLongClicked() },
+                isSelecting = { actModeCallback.isSelectable }
+            )
+        }.root
+        parent.addView(audioView)
     }
 
     private fun setupVCardView(holder: ViewHolder, parent: LinearLayout, message: Message, attachment: Attachment) {

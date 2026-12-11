@@ -9,6 +9,10 @@ plugins {
 subprojects {
     configurations.configureEach {
         exclude(group = "com.android.support", module = "support-compat")
+        // Fossify Commons 7 pulls PatternLockView, which depends on the pre-AndroidX appcompat-v7.
+        // Its Toolbar attrs override AndroidX appcompat's and break linking of Material 1.14 styles
+        // (buttonGravity="center_vertical"). PatternLockView doesn't use any appcompat-v7 classes.
+        exclude(group = "com.android.support", module = "appcompat-v7")
         // LibPhoneNumberInfo currently bundles YACB's SIA code and expects commons-codec 1.15.
         // Newer commons-codec versions change field visibility in BaseNCodec/Base64, which can
         // cause VerifyError at runtime on Android (seen in DbUpdateRequester.getUpdate()).

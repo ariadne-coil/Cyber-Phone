@@ -46,6 +46,32 @@ class MeshService : Service() {
         private const val NOTIFICATION_ID = 1401
         private const val TAG = "MeshService"
         private const val STATUS_UPDATE_INTERVAL_MS = 30_000L
+        private const val ACTION_CALL_AUDIO_START = "org.fossify.mesh.action.CALL_AUDIO_START"
+        private const val ACTION_CALL_AUDIO_STOP = "org.fossify.mesh.action.CALL_AUDIO_STOP"
+
+        @Volatile
+        private var isRunning = false
+
+        @Volatile
+        private var callAudioActive = false
+
+        /**
+         * Adds (or removes) the microphone foreground service type while a mesh voice call is
+         * capturing audio, so capture keeps working when the call screen is left or the device
+         * is locked (Android 14+ blocks background microphone access otherwise).
+         * Call this while the app is in the foreground, before starting AudioRecord.
+         */
+        fun setCallAudioActive(context: Context, active: Boolean) {
+            if (callAudioActive == active) return
+            callAudioActive = active
+            if (!isRunning) return
+            val action = if (active) ACTION_CALL_AUDIO_START else ACTION_CALL_AUDIO_STOP
+            try {
+                context.startService(Intent(context, MeshService::class.java).setAction(action))
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to update mesh call audio foreground state", e)
+            }
+        }
     }
 
     private val lxmfListener: (org.fossify.mesh.lxmf.LxmfMessage) -> Unit = {
@@ -66,6 +92,7 @@ class MeshService : Service() {
     private var wifiAwareController: MeshWifiAwareController? = null
     private var wifiAwareInterface: RnsInterface? = null
     private var foregroundStarted = false
+    private var foregroundWithMicrophone = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -76,6 +103,16 @@ class MeshService : Service() {
                 statusHandler.removeCallbacks(statusUpdater)
                 RnsNode.stop()
                 stopSelf()
+                return START_NOT_STICKY
+            }
+
+            ACTION_CALL_AUDIO_START, ACTION_CALL_AUDIO_STOP -> {
+                if (isRunning) {
+                    ensureForeground()
+                    return START_STICKY
+                }
+                // Mesh isn't running, so there is no call to keep alive.
+                stopSelf(startId)
                 return START_NOT_STICKY
             }
         }
@@ -100,6 +137,7 @@ class MeshService : Service() {
             startWifiDirect()
             startBle()
             startWifiAware()
+            isRunning = true
             START_STICKY
         } catch (e: Exception) {
             Log.e(TAG, "Failed to start mesh service", e)
@@ -111,6 +149,7 @@ class MeshService : Service() {
     }
 
     override fun onDestroy() {
+        isRunning = false
         LxmfRouter.removeListener(lxmfListener)
         LxmfRouter.stop()
         MeshCallRouter.stop()
@@ -122,6 +161,7 @@ class MeshService : Service() {
         releaseMulticastLock()
         stopForeground(STOP_FOREGROUND_REMOVE)
         foregroundStarted = false
+        foregroundWithMicrophone = false
         super.onDestroy()
     }
 
@@ -150,30 +190,59 @@ class MeshService : Service() {
 
     @SuppressLint("ForegroundServiceType")
     private fun ensureForeground(): Boolean {
-        if (foregroundStarted) {
+        val withMicrophone = callAudioActive && canUseMicrophoneType()
+        // Re-post the foreground notification only when the service is not in the foreground
+        // yet or the call audio state changes the foreground service types it needs.
+        if (foregroundStarted && foregroundWithMicrophone == withMicrophone) {
             return true
         }
 
         return try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(
-                    NOTIFICATION_ID,
-                    buildNotification(),
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-                )
-            } else {
-                startForeground(NOTIFICATION_ID, buildNotification())
-            }
+            startForegroundWithTypes(withMicrophone)
             foregroundStarted = true
+            foregroundWithMicrophone = withMicrophone
             true
         } catch (e: Exception) {
             if (isForegroundStartNotAllowed(e)) {
                 Log.w(TAG, "Foreground service start not allowed", e)
                 return false
             }
+            if (withMicrophone) {
+                // Android 14+ rejects the microphone type when started from the background.
+                // Keep the mesh running as connectedDevice rather than stopping it.
+                Log.w(TAG, "Microphone foreground service type rejected", e)
+                return try {
+                    startForegroundWithTypes(false)
+                    foregroundStarted = true
+                    foregroundWithMicrophone = false
+                    true
+                } catch (fallback: Exception) {
+                    Log.e(TAG, "Failed to start foreground service", fallback)
+                    false
+                }
+            }
             Log.e(TAG, "Failed to start foreground service", e)
             false
         }
+    }
+
+    @SuppressLint("ForegroundServiceType")
+    private fun startForegroundWithTypes(withMicrophone: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+            if (withMicrophone && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            }
+            startForeground(NOTIFICATION_ID, buildNotification(), types)
+        } else {
+            startForeground(NOTIFICATION_ID, buildNotification())
+        }
+    }
+
+    private fun canUseMicrophoneType(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
+        return ContextCompat.checkSelfPermission(this, android.Manifest.permission.RECORD_AUDIO) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
     }
 
     private fun isForegroundStartNotAllowed(e: Exception): Boolean {

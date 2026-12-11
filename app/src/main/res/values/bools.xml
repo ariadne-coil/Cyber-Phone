@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Fossify Commons 7 shows an automatic Fossify rate/donate prompt from appLaunched()
+         unless this is true. It's the only thing Commons reads this flag for. -->
+    <bool name="is_paid_app">true</bool>
+</resources>

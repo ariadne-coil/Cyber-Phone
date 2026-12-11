@@ -78,6 +78,7 @@ import org.fossify.messages.interfaces.MessagesDao
 import org.fossify.messages.messaging.MessagingUtils
 import org.fossify.messages.messaging.MessagingUtils.Companion.ADDRESS_SEPARATOR
 import org.fossify.messages.messaging.SmsSender
+import org.fossify.messages.messaging.scheduleMessage
 import org.fossify.messages.models.Attachment
 import org.fossify.messages.models.Conversation
 import org.fossify.messages.models.Draft
@@ -93,6 +94,7 @@ import org.fossify.mesh.lxmf.LxmfStore
 import org.xmlpull.v1.XmlPullParserException
 import java.io.FileNotFoundException
 import java.nio.charset.Charset
+import kotlin.time.Duration.Companion.minutes
 
 val Context.config: Config
     get() = Config.newInstance(applicationContext)
@@ -304,13 +306,6 @@ fun Context.getMessages(
         }
         val isMMS = false
         val displayBody = body?.let { E2eManager.getDisplayBody(this, thread, it, date.toLong()) } ?: ""
-        val tapback = ReactionHelper.parseTapback(displayBody)
-        if (tapback != null) {
-            val isMine = type != Sms.MESSAGE_TYPE_INBOX
-            val sender = if (isMine) ReactionHelper.SENDER_ME else senderNumber
-            pendingTapbacks.add(PendingTapback(tapback, isMine, sender))
-            return@queryCursor
-        }
         val message =
             Message(
                 id = id,
@@ -328,6 +323,13 @@ fun Context.getMessages(
                 senderPhotoUri = photoUri,
                 subscriptionId = subscriptionId
             )
+        val tapback = ReactionHelper.parseTapback(displayBody)
+        if (tapback != null) {
+            val isMine = type != Sms.MESSAGE_TYPE_INBOX
+            val sender = if (isMine) ReactionHelper.SENDER_ME else senderNumber
+            pendingTapbacks.add(PendingTapback(tapback, isMine, sender, date.toLong(), message))
+            return@queryCursor
+        }
         messages.add(message)
     }
 
@@ -350,18 +352,34 @@ fun Context.getMessages(
         .toMutableList() as ArrayList<Message>
 
     if (pendingTapbacks.isNotEmpty()) {
-        ensureBackgroundThread {
-            pendingTapbacks.forEach { pending ->
-                val shouldBeReceived = pending.isMine
-                val target = ReactionHelper.findTargetMessage(messages, pending.tapback.targetText, shouldBeReceived)
-                if (target != null) {
+        // Replay oldest first, so a later change or removal wins over an earlier reaction.
+        val ordered = pendingTapbacks.sortedWith(compareBy<PendingTapback> { it.date }.thenBy { it.message.id })
+        val resolved = ordered.map { pending ->
+            // My reaction points at a received message, theirs at one I sent (preferred, not required).
+            pending to ReactionHelper.findTargetMessage(messages, pending.tapback, preferReceived = pending.isMine)
+        }
+
+        // A reaction whose message isn't loaded or doesn't exist is shown as plain text, not dropped.
+        val unmatched = resolved.filter { it.second == null }.map { it.first.message }
+            .filter { it.participants.isNotEmpty() }
+        if (unmatched.isNotEmpty()) {
+            messages.addAll(unmatched)
+            messages = messages
+                .sortedWith(compareBy<Message> { it.date }.thenBy { it.id })
+                .toMutableList() as ArrayList<Message>
+        }
+
+        val matched = resolved.mapNotNull { (pending, target) -> target?.let { pending to it } }
+        if (matched.isNotEmpty()) {
+            ensureBackgroundThread {
+                matched.forEach { (pending, target) ->
                     ReactionHelper.applyTapback(
                         context = this,
                         targetMessageId = target.id,
                         threadId = target.threadId,
                         sender = pending.sender,
                         isMine = pending.isMine,
-                        type = pending.tapback.type,
+                        emoji = pending.tapback.emoji,
                         isRemoval = pending.tapback.isRemoval
                     )
                 }
@@ -378,8 +396,8 @@ fun Context.getMMS(
     sortOrder: String? = null,
     dateFrom: Int = -1,
     pendingTapbacks: MutableList<PendingTapback>? = null,
+    uri: Uri = Mms.CONTENT_URI,
 ): ArrayList<Message> {
-    val uri = Mms.CONTENT_URI
     val projection = arrayOf(
         Mms._ID,
         Mms.DATE,
@@ -431,20 +449,6 @@ fun Context.getMMS(
             senderPhotoUri = namePhoto.photoUri ?: ""
         }
 
-        val tapback = ReactionHelper.parseTapback(displayBody)
-        if (tapback != null && pendingTapbacks != null) {
-            val isMine = type == Mms.MESSAGE_BOX_SENT || type == Mms.MESSAGE_BOX_FAILED
-            val sender = if (isMine) ReactionHelper.SENDER_ME else senderNumber
-            pendingTapbacks.add(
-                PendingTapback(
-                    tapback = tapback,
-                    isMine = isMine,
-                    sender = sender
-                )
-            )
-            return@queryCursor
-        }
-
         val message =
             Message(
                 id = mmsId,
@@ -462,6 +466,21 @@ fun Context.getMMS(
                 senderPhotoUri = senderPhotoUri,
                 subscriptionId = subscriptionId
             )
+        val tapback = ReactionHelper.parseTapback(displayBody)
+        if (tapback != null && pendingTapbacks != null) {
+            val isMine = type == Mms.MESSAGE_BOX_SENT || type == Mms.MESSAGE_BOX_FAILED
+            val sender = if (isMine) ReactionHelper.SENDER_ME else senderNumber
+            pendingTapbacks.add(
+                PendingTapback(
+                    tapback = tapback,
+                    isMine = isMine,
+                    sender = sender,
+                    date = date.toLong(),
+                    message = message
+                )
+            )
+            return@queryCursor
+        }
         messages.add(message)
 
         participants.forEach {
@@ -650,12 +669,10 @@ private fun Context.queryCursorUnsafe(
 }
 
 fun Context.getConversationIds(): List<Long> {
-    val uri = "${Threads.CONTENT_URI}?simple=true".toUri()
     val projection = arrayOf(Threads._ID)
-    val selection = "${Threads.MESSAGE_COUNT} > 0"
     val sortOrder = "${Threads.DATE} ASC"
     val conversationIds = mutableListOf<Long>()
-    queryCursor(uri, projection, selection, null, sortOrder, true) { cursor ->
+    queryCursor(Threads.CONTENT_URI, projection, null, null, sortOrder, true) { cursor ->
         val id = cursor.getLongValue(Threads._ID)
         conversationIds.add(id)
     }
@@ -759,6 +776,10 @@ fun Context.getLatestMMS(): Message? {
     return getMMS(sortOrder = sortOrder).firstOrNull()
 }
 
+fun Context.getMMS(messageUri: Uri): Message? {
+    return getMMS(uri = messageUri).firstOrNull()
+}
+
 fun Context.getThreadSnippet(threadId: Long): String {
     val sortOrder = "${Mms.DATE} DESC LIMIT 1"
     val latestMms = getMMS(threadId, sortOrder).firstOrNull()
@@ -830,59 +851,65 @@ fun Context.getThreadParticipants(
         }
     }
 
-    MessagingCache.participantsCache.get(threadId)?.let {
-        return it.map { contact ->
-            contact.copy(
-                phoneNumbers = contact.phoneNumbers.toArrayList(),
-                birthdays = contact.birthdays.toArrayList(),
-                anniversaries = contact.anniversaries.toArrayList()
-            )
-        }.toArrayList()
+    val recipientIds = getThreadRecipientIds(threadId)
+    val phoneNumbers = getThreadPhoneNumbers(recipientIds)
+    MessagingCache.participantsCache.get(threadId, phoneNumbers)?.let {
+        return it
     }
 
-    val uri = "${MmsSms.CONTENT_CONVERSATIONS_URI}?simple=true".toUri()
-    val projection = arrayOf(
-        ThreadsColumns.RECIPIENT_IDS
-    )
-    val selection = "${Mms._ID} = ?"
-    val selectionArgs = arrayOf(threadId.toString())
     val participants = ArrayList<SimpleContact>()
-    try {
-        val cursor = contentResolver.query(uri, projection, selection, selectionArgs, null)
-        cursor?.use {
-            if (cursor.moveToFirst()) {
-                val address = cursor.getStringValue(ThreadsColumns.RECIPIENT_IDS)
-                address.split(" ").filter { it.areDigitsOnly() }.forEach {
-                    val addressId = it.toInt()
-                    if (contactsMap?.containsKey(addressId) == true) {
-                        participants.add(contactsMap[addressId]!!)
-                        return@forEach
-                    }
-
-                    val number = getPhoneNumberFromAddressId(addressId)
-                    val namePhoto = getNameAndPhotoFromPhoneNumber(number)
-                    val name = namePhoto.name
-                    val photoUri = namePhoto.photoUri ?: ""
-                    val phoneNumber = PhoneNumber(number, 0, "", number)
-                    val contact = SimpleContact(
-                        rawId = addressId,
-                        contactId = addressId,
-                        name = name,
-                        photoUri = photoUri,
-                        phoneNumbers = arrayListOf(phoneNumber),
-                        birthdays = ArrayList(),
-                        anniversaries = ArrayList()
-                    )
-                    participants.add(contact)
-                }
-            }
+    recipientIds.zip(phoneNumbers).forEach { (addressId, number) ->
+        val cachedContact = contactsMap?.get(addressId)
+        val threadPhoneNumber = cachedContact
+            ?.phoneNumbers
+            ?.firstOrNull { it.normalizedNumber == number }
+        if (cachedContact != null && threadPhoneNumber != null) {
+            participants.add(
+                cachedContact.copy(
+                    phoneNumbers = arrayListOf(threadPhoneNumber.copy()),
+                    birthdays = ArrayList(cachedContact.birthdays),
+                    anniversaries = ArrayList(cachedContact.anniversaries)
+                )
+            )
+            return@forEach
         }
-    } catch (e: Exception) {
-        showErrorToast(e)
+
+        val namePhoto = getNameAndPhotoFromPhoneNumber(number)
+        val name = namePhoto.name
+        val photoUri = namePhoto.photoUri ?: ""
+        val phoneNumber = PhoneNumber(number, 0, "", number)
+        val contact = SimpleContact(
+            rawId = addressId,
+            contactId = addressId,
+            name = name,
+            photoUri = photoUri,
+            phoneNumbers = arrayListOf(phoneNumber),
+            birthdays = ArrayList(),
+            anniversaries = ArrayList()
+        )
+        participants.add(contact)
     }
 
-    MessagingCache.participantsCache.put(threadId, participants)
+    MessagingCache.participantsCache.put(threadId, phoneNumbers, participants)
     return participants
+}
+
+private fun Context.getThreadRecipientIds(threadId: Long): List<Int> {
+    val recipientIds = ArrayList<Int>()
+    queryCursor(
+        uri = "${MmsSms.CONTENT_CONVERSATIONS_URI}?simple=true".toUri(),
+        projection = arrayOf(ThreadsColumns.RECIPIENT_IDS),
+        selection = "${Mms._ID} = ?",
+        selectionArgs = arrayOf(threadId.toString()),
+        showErrors = true
+    ) { cursor ->
+        cursor.getStringValue(ThreadsColumns.RECIPIENT_IDS)
+            .split(" ")
+            .filter { it.areDigitsOnly() }
+            .forEach { recipientIds.add(it.toInt()) }
+    }
+
+    return recipientIds
 }
 
 fun Context.getThreadPhoneNumbers(recipientIds: List<Int>): ArrayList<String> {
@@ -1305,6 +1332,7 @@ fun Context.getThreadId(addresses: Set<String>): Long {
 
 fun Context.showReceivedMessageNotification(
     messageId: Long,
+    isMms: Boolean,
     address: String,
     senderName: String,
     body: String,
@@ -1314,6 +1342,7 @@ fun Context.showReceivedMessageNotification(
     Handler(Looper.getMainLooper()).post {
         notificationHelper.showMessageNotification(
             messageId = messageId,
+            isMms = isMms,
             address = address,
             body = body,
             threadId = threadId,
@@ -1588,13 +1617,13 @@ fun Context.updateScheduledMessagesThreadId(messages: List<Message>, newThreadId
 
 fun Context.clearExpiredScheduledMessages(threadId: Long, messagesToDelete: List<Message>? = null) {
     val messages = messagesToDelete ?: messagesDB.getScheduledThreadMessages(threadId)
-    val now = System.currentTimeMillis() + 500L
+    val cutoff = System.currentTimeMillis() - 1.minutes.inWholeMilliseconds
 
     try {
-        messages.filter { it.isScheduled && it.millis() < now }.forEach { msg ->
+        messages.filter { it.isScheduled && it.millis() < cutoff }.forEach { msg ->
             messagesDB.delete(msg.id)
         }
-        if (messages.filterNot { it.isScheduled && it.millis() < now }.isEmpty()) {
+        if (messages.filterNot { it.isScheduled && it.millis() < cutoff }.isEmpty()) {
             // delete empty temporary thread
             val conversation = conversationsDB.getConversationWithThreadId(threadId)
             if (conversation != null && conversation.isScheduled) {
@@ -1604,6 +1633,18 @@ fun Context.clearExpiredScheduledMessages(threadId: Long, messagesToDelete: List
     } catch (e: Exception) {
         e.printStackTrace()
         return
+    }
+}
+
+fun Context.rescheduleAllScheduledMessages() {
+    val scheduledMessages = try {
+        messagesDB.getAllScheduledMessages()
+    } catch (_: Exception) {
+        return
+    }
+
+    scheduledMessages.forEach { message ->
+        runCatching { scheduleMessage(message) }
     }
 }
 
