@@ -1031,12 +1031,13 @@ class ThreadActivity : SimpleActivity() {
                 }
             }
 
+            val providerParticipantsChanged = reconcileProviderParticipants()
             val hasParticipantWithoutName = participants.any { contact ->
                 contact.phoneNumbers.map { it.normalizedNumber }.contains(contact.name)
             }
 
             try {
-                if (participants.isNotEmpty() && messages.hashCode() == cachedMessagesCode && !hasParticipantWithoutName) {
+                if (canReuseLoadedThread(providerParticipantsChanged, cachedMessagesCode, hasParticipantWithoutName)) {
                     setupAdapter()
                     runOnUiThread { callback() }
                     return@ensureBackgroundThread
@@ -1102,6 +1103,18 @@ class ThreadActivity : SimpleActivity() {
                 callback()
             }
         }
+    }
+
+    private fun canReuseLoadedThread(
+        providerParticipantsChanged: Boolean,
+        cachedMessagesCode: Int,
+        hasParticipantWithoutName: Boolean,
+    ): Boolean {
+        if (providerParticipantsChanged || participants.isEmpty() || hasParticipantWithoutName) {
+            return false
+        }
+
+        return messages.hashCode() == cachedMessagesCode
     }
 
     private fun getOrCreateThreadAdapter(): ThreadAdapter {
@@ -1566,6 +1579,33 @@ class ThreadActivity : SimpleActivity() {
         }
     }
 
+    private fun hasOnlyScheduledMessages(): Boolean {
+        return messages.isNotEmpty() && messages.all { it.isScheduled }
+    }
+
+    private fun getProviderThreadParticipants(): ArrayList<SimpleContact>? {
+        // Mesh threads have no telephony thread to read participants from.
+        if (isRecycleBin || threadId <= 0L || hasOnlyScheduledMessages() || isMeshThread()) {
+            return null
+        }
+
+        return getThreadParticipants(threadId, null).takeIf { it.isNotEmpty() }
+    }
+
+    private fun reconcileProviderParticipants(): Boolean {
+        val providerParticipants = getProviderThreadParticipants() ?: return false
+        val participantsChanged = participants.getAddresses() != providerParticipants.getAddresses()
+        participants = providerParticipants
+
+        if (participantsChanged) {
+            runOnUiThread {
+                maybeDisableShortCodeReply()
+            }
+        }
+
+        return participantsChanged
+    }
+
     private fun setupParticipants() {
         if (participants.isEmpty()) {
             participants = if (messages.isEmpty()) {
@@ -1573,7 +1613,7 @@ class ThreadActivity : SimpleActivity() {
                 val participants = getThreadParticipants(threadId, null)
                 fixParticipantNumbers(participants, intentNumbers)
             } else {
-                messages.first().participants
+                getProviderThreadParticipants() ?: messages.first().participants
             }
             runOnUiThread {
                 maybeDisableShortCodeReply()
@@ -2814,6 +2854,7 @@ class ThreadActivity : SimpleActivity() {
         }
 
         val lastMaxId = messages.filterNot { it.isScheduled }.maxByOrNull { it.id }?.id ?: 0L
+        val providerParticipantsChanged = reconcileProviderParticipants()
         val meshThread = isMeshThread()
         val newThreadId = if (meshThread) {
             threadId
@@ -2847,6 +2888,9 @@ class ThreadActivity : SimpleActivity() {
 
         setupAdapter()
         runOnUiThread {
+            if (providerParticipantsChanged) {
+                setupThreadTitle()
+            }
             setupSIMSelector()
         }
     }
