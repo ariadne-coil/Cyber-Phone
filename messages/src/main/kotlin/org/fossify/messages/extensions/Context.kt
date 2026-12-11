@@ -396,8 +396,8 @@ fun Context.getMMS(
     sortOrder: String? = null,
     dateFrom: Int = -1,
     pendingTapbacks: MutableList<PendingTapback>? = null,
+    uri: Uri = Mms.CONTENT_URI,
 ): ArrayList<Message> {
-    val uri = Mms.CONTENT_URI
     val projection = arrayOf(
         Mms._ID,
         Mms.DATE,
@@ -774,6 +774,10 @@ private fun Uri.isGifMmsPart(contentResolver: ContentResolver): Boolean {
 fun Context.getLatestMMS(): Message? {
     val sortOrder = "${Mms.DATE} DESC LIMIT 1"
     return getMMS(sortOrder = sortOrder).firstOrNull()
+}
+
+fun Context.getMMS(messageUri: Uri): Message? {
+    return getMMS(uri = messageUri).firstOrNull()
 }
 
 fun Context.getThreadSnippet(threadId: Long): String {
