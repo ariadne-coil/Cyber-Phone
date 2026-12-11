@@ -18,8 +18,10 @@ import org.fossify.commons.extensions.baseConfig
 import org.fossify.commons.extensions.hasPermission
 import org.fossify.commons.helpers.PERMISSION_READ_CONTACTS
 import org.fossify.commons.helpers.SIDELOADING_FALSE
+import org.fossify.commons.helpers.ensureBackgroundThread
 import org.fossify.mesh.MeshManager
 import org.fossify.messages.extensions.config
+import org.fossify.messages.extensions.rescheduleAllScheduledMessages
 import org.fossify.messages.helpers.MessagingCache
 import org.fossify.phone.blocking.YacbSiaManager
 import org.fossify.phone.helpers.CustomizationUiPatcher
@@ -47,6 +49,9 @@ class App : FossifyApp() {
         MeshVoipCallHandler.init(this)
         registerCustomizationPatcher()
         scheduleWalletDirectoryUpdates()
+        ensureBackgroundThread {
+            rescheduleAllScheduledMessages()
+        }
         if (hasPermission(PERMISSION_READ_CONTACTS)) {
             listOf(
                 ContactsContract.Contacts.CONTENT_URI,
