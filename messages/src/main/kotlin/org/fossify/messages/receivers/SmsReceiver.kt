@@ -212,6 +212,7 @@ class SmsReceiver : BroadcastReceiver() {
         if (!isBlocked && category != org.fossify.messages.helpers.MessageCategory.SPAM) {
             context.showReceivedMessageNotification(
                 messageId = newMessageId,
+                isMms = false,
                 address = address,
                 senderName = senderName,
                 body = displayBody,

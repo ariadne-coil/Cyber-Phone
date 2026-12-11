@@ -76,6 +76,7 @@ object LxmfStore {
             val bitmap = context.getNotificationBitmap(participant.photoUri)
             context.showReceivedMessageNotification(
                 messageId = messageModel.id,
+                isMms = false,
                 address = address,
                 senderName = participant.name,
                 body = body,

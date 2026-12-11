@@ -117,6 +117,7 @@ class MmsReceiver : MmsReceivedReceiver() {
         if (!isBlocked && category != org.fossify.messages.helpers.MessageCategory.SPAM) {
             context.showReceivedMessageNotification(
                 messageId = mms.id,
+                isMms = true,
                 address = address,
                 senderName = senderName,
                 body = displayBody,

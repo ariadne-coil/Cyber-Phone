@@ -47,6 +47,7 @@ class DirectReplyReceiver : BroadcastReceiver() {
                         Handler(Looper.getMainLooper()).post {
                             context.notificationHelper.showMessageNotification(
                                 messageId = 0L,
+                                isMms = false,
                                 address = address,
                                 body = body,
                                 threadId = threadId,
@@ -98,6 +99,7 @@ class DirectReplyReceiver : BroadcastReceiver() {
                     Handler(Looper.getMainLooper()).post {
                         context.notificationHelper.showMessageNotification(
                             messageId = messageId,
+                            isMms = false,
                             address = address,
                             body = body,
                             threadId = threadId,
