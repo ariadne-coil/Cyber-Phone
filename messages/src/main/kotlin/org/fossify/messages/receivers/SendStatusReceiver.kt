@@ -26,6 +26,7 @@ abstract class SendStatusReceiver : BroadcastReceiver() {
 
         // Defined by platform, but no constant provided. See docs for SmsManager.sendTextMessage.
         const val EXTRA_ERROR_CODE = "errorCode"
+        const val EXTRA_NO_DEFAULT = "noDefault"
         const val EXTRA_SUB_ID = "subId"
 
         const val NO_ERROR_CODE = -1
