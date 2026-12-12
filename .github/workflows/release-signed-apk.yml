@@ -43,6 +43,12 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Check libraries for known vulnerabilities
+        run: |
+          set -euo pipefail
+          ./gradlew --no-daemon -q :app:dependencies --configuration releaseRuntimeClasspath > "$RUNNER_TEMP/libraries.txt"
+          python3 scripts/check-vulnerable-libraries.py "$RUNNER_TEMP/libraries.txt"
+
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
