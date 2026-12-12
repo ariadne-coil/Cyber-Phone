@@ -15,6 +15,7 @@ import android.webkit.WebSettings
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.annotation.WorkerThread
 import androidx.webkit.WebViewAssetLoader
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
@@ -199,7 +200,7 @@ object FedimintWebEngine {
 
     private fun resetEngine(reason: String? = null) {
         val done = CountDownLatch(1)
-        runOnMain {
+        mainHandler.post {
             if (!reason.isNullOrBlank()) {
                 Log.w(TAG, "Resetting Fedimint engine: $reason")
             }
@@ -229,11 +230,11 @@ object FedimintWebEngine {
         val latch = CountDownLatch(1)
         var ready = false
 
-        runOnMain {
+        mainHandler.post {
             val wv = webView
             if (wv == null) {
                 latch.countDown()
-                return@runOnMain
+                return@post
             }
 
             try {
@@ -297,14 +298,6 @@ object FedimintWebEngine {
         return false
     }
 
-    private fun runOnMain(block: () -> Unit) {
-        if (Looper.getMainLooper().thread === Thread.currentThread()) {
-            block()
-        } else {
-            mainHandler.post { block() }
-        }
-    }
-
     fun getLastErrorMessage(): String? = lastError?.message
 
     /**
@@ -312,6 +305,7 @@ object FedimintWebEngine {
      *
      * Must be called off the UI thread.
      */
+    @WorkerThread
     fun callBlocking(context: Context, method: String, params: JSONObject, timeoutMs: Long = 60_000L): String? {
         if (Looper.getMainLooper().thread === Thread.currentThread()) {
             throw IllegalStateException("FedimintWebEngine.callBlocking must not run on the UI thread")
@@ -347,7 +341,7 @@ object FedimintWebEngine {
         }
 
         // 1) Ensure the engine page is loaded.
-        runOnMain {
+        mainHandler.post {
             try {
                 ensureWebView(context)
                 // Fallback: if a WebView already existed in a pre-ready state, make sure probing runs.
@@ -376,7 +370,7 @@ object FedimintWebEngine {
         }
 
         // 3) Dispatch the request into the JS engine.
-        runOnMain {
+        mainHandler.post {
             try {
                 val wv = webView ?: throw IllegalStateException("WebView not initialized")
                 wv.evaluateJavascript(
