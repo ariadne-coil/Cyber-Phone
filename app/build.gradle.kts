@@ -1,8 +1,11 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
+import java.io.ByteArrayOutputStream
 import java.util.Properties
 import java.io.FileInputStream
 import java.util.zip.ZipFile
+import javax.inject.Inject
+import org.gradle.process.ExecOperations
 
 plugins {
     alias(libs.plugins.android)
@@ -278,6 +281,56 @@ tasks.register("testClasses") {
 
 tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.configureEach {
     dependsOn(generateFedimintWebRuntime)
+}
+
+// concentus is pinned to a commit because upstream publishes no releases, so Dependabot never
+// updates it, and JitPack can stop serving old commits. Release builds fail when the pin is not
+// the latest upstream commit. Use -PallowOutdatedConcentus to release with an older one.
+abstract class VerifyLatestConcentusTask @Inject constructor(
+    private val execOperations: ExecOperations,
+) : DefaultTask() {
+    @get:Input
+    abstract val pinnedCommit: Property<String>
+
+    @get:Input
+    abstract val allowOutdated: Property<Boolean>
+
+    @TaskAction
+    fun verify() {
+        val pinned = pinnedCommit.get()
+        val output = ByteArrayOutputStream()
+        val result = execOperations.exec {
+            commandLine("git", "ls-remote", "https://github.com/lostromb/concentus.git", "HEAD")
+            standardOutput = output
+            isIgnoreExitValue = true
+        }
+        val latest = output.toString().substringBefore('\t').trim()
+        val problem = when {
+            result.exitValue != 0 || latest.length != 40 -> "Could not read the latest concentus commit from GitHub."
+            !latest.startsWith(pinned) ->
+                "concentus is pinned to $pinned, but the latest commit is ${latest.take(10)}. " +
+                    "Review the changes, then update it in gradle/libs.versions.toml: " +
+                    "https://github.com/lostromb/concentus/compare/$pinned...${latest.take(10)}"
+            else -> null
+        }
+
+        when {
+            problem == null -> logger.lifecycle("concentus $pinned is the latest commit")
+            allowOutdated.get() -> logger.warn(problem)
+            else -> throw GradleException("$problem Use -PallowOutdatedConcentus to release anyway.")
+        }
+    }
+}
+
+val verifyLatestConcentus by tasks.registering(VerifyLatestConcentusTask::class) {
+    group = "verification"
+    description = "Fails if the pinned concentus commit is not the latest upstream commit."
+    pinnedCommit.set(libs.versions.concentus)
+    allowOutdated.set(providers.gradleProperty("allowOutdatedConcentus").map { true }.orElse(false))
+}
+
+tasks.matching { it.name == "preReleaseBuild" }.configureEach {
+    dependsOn(verifyLatestConcentus)
 }
 
 tasks.register("verifyReleaseUrlScrub") {
