@@ -33,11 +33,12 @@ import org.fossify.messages.models.MessageCategoryCache
 
 class MmsReceiver : MmsReceivedReceiver() {
 
-    override fun isAddressBlocked(context: Context, address: String): Boolean {
+    // The library passes null when the sender or the text is missing, for example for an anonymous message.
+    override fun isAddressBlocked(context: Context, address: String?): Boolean {
         return false
     }
 
-    override fun isContentBlocked(context: Context, content: String): Boolean {
+    override fun isContentBlocked(context: Context, content: String?): Boolean {
         return false
     }
 
@@ -55,7 +56,7 @@ class MmsReceiver : MmsReceivedReceiver() {
         }
     }
 
-    override fun onError(context: Context, error: String) {
+    override fun onError(context: Context, error: String?) {
         context.showErrorToast(context.getString(R.string.couldnt_download_mms))
     }
 

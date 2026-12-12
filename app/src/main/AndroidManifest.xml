@@ -292,6 +292,7 @@
             android:configChanges="orientation"
             android:exported="true"
             android:label="@string/dialer"
+            android:permission="android.permission.CALL_PHONE"
             android:theme="@style/Theme.Transparent">
 
             <intent-filter>
