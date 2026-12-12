@@ -76,9 +76,14 @@ class App : FossifyApp() {
 
     /** Versions up to 0.7.0 contacted wallet servers in the background, even if the wallet was never used. */
     private fun cancelOldWalletJobs() {
-        WorkManager.getInstance(this).apply {
-            cancelUniqueWork("wallet_directory_update")
-            cancelUniqueWork("wallet_exchange_rate_update")
+        runCatching {
+            WorkManager.getInstance(this).apply {
+                cancelUniqueWork("wallet_directory_update")
+                cancelUniqueWork("wallet_exchange_rate_update")
+            }
+        }.onFailure {
+            // WorkManager is missing when Android starts the app before the phone is unlocked after a restart.
+            Log.w("App", "Could not cancel old wallet jobs, trying again at the next start", it)
         }
     }
 
