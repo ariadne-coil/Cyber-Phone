@@ -38,6 +38,16 @@
 # Msgpack uses reflection to load MessageBufferU; keep it for release builds.
 -keep class org.msgpack.core.buffer.MessageBufferU { *; }
 
+# MediaPipe runs the AI spam filter. Its native code looks up classes and methods by name, and crashes
+# the app when one is missing. Protobuf looks up message fields by name as well.
+-keep class com.google.mediapipe.** { *; }
+-keepclassmembers class * extends com.google.protobuf.GeneratedMessageLite {
+    <fields>;
+}
+# Optional parts that MediaPipe refers to but does not ship.
+-dontwarn com.google.auto.value.**
+-dontwarn com.google.mediapipe.proto.**
+
 # JNA (used by ldk-node-android). JNA's native layer looks up specific field/method names via JNI,
 # so we must prevent obfuscation of JNA classes and members.
 -keep class com.sun.jna.** { *; }
@@ -50,8 +60,6 @@
 -dontwarn android.hardware.fingerprint.FingerprintManager
 -dontwarn android.hardware.fingerprint.FingerprintManager$*
 
--dontwarn com.google.auto.value.AutoValue
--dontwarn com.google.auto.value.AutoValue$Builder
 -dontwarn java.awt.Component
 -dontwarn java.awt.GraphicsEnvironment
 -dontwarn java.awt.HeadlessException
