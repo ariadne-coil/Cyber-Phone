@@ -46,13 +46,17 @@
 # ldk-node-android's UniFFI/JNA bindings also rely on reflection and native lookups for structure
 # layouts and callbacks, so we must not shrink/obfuscate them.
 -keep class org.lightningdevkit.ldknode.** { *; }
+# Removed from the Android 37 SDK, but still used by Reprint (through Fossify Commons) on older versions.
+-dontwarn android.hardware.fingerprint.FingerprintManager
+-dontwarn android.hardware.fingerprint.FingerprintManager$*
+
+-dontwarn com.google.auto.value.AutoValue
+-dontwarn com.google.auto.value.AutoValue$Builder
 -dontwarn java.awt.Component
 -dontwarn java.awt.GraphicsEnvironment
 -dontwarn java.awt.HeadlessException
 -dontwarn java.awt.Window
 
--dontwarn com.google.auto.value.AutoValue
--dontwarn com.google.auto.value.AutoValue$Builder
 -dontwarn sun.nio.ch.DirectBuffer
 
 # WebView JS bridges rely on exact method names looked up from JavaScript.
