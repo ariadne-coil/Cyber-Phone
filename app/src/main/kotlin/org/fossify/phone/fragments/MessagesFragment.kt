@@ -40,6 +40,7 @@ import org.fossify.commons.extensions.getMyContactsCursor
 import org.fossify.commons.extensions.getProperBackgroundColor
 import org.fossify.commons.extensions.getProperPrimaryColor
 import org.fossify.commons.extensions.getProperTextColor
+import org.fossify.commons.extensions.hasPermission
 import org.fossify.commons.extensions.hideKeyboard
 import org.fossify.commons.extensions.openNotificationSettings
 import org.fossify.commons.extensions.toast
@@ -496,11 +497,12 @@ class MessagesFragment(
                     if (cachedConversations.isEmpty()) {
                         showOrHideProgress(false)
                         showOrHidePlaceholder(true)
-                        binding.noConversationsPlaceholder.text =
-                            host.getString(org.fossify.commons.R.string.unknown_error_occurred)
-                        binding.noConversationsPlaceholder2.beVisible()
-                        binding.noConversationsPlaceholder2.text =
-                            host.getString(R.string.allow_permissions)
+                        if (!host.hasPermission(PERMISSION_READ_SMS)) {
+                            binding.noConversationsPlaceholder.text =
+                                host.getString(org.fossify.commons.R.string.unknown_error_occurred)
+                            binding.noConversationsPlaceholder2.text =
+                                host.getString(R.string.allow_permissions)
+                        }
                     } else {
                         setupConversations(cachedConversations)
                     }
@@ -884,6 +886,7 @@ class MessagesFragment(
         binding.noConversationsPlaceholder.beVisibleIf(show)
         binding.noConversationsPlaceholder.text = context.getString(R.string.no_conversations_found)
         binding.noConversationsPlaceholder2.beVisibleIf(show)
+        binding.noConversationsPlaceholder2.text = context.getString(R.string.start_conversation)
     }
 
     private fun fadeOutSearch() {
