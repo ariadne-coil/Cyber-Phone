@@ -1,8 +1,12 @@
 # Releasing Cyber Phone
 
-Release packages are built by the "Release Signed APK" GitHub workflow, not on a
-development PC. One run builds the GitHub APK and the Play bundle from the same commit,
-checks both, and uploads nothing if a check fails.
+Release packages are built by the "Release Signed APK" GitHub workflow. One run builds
+the GitHub APK and the Play bundle from the same commit, checks both, and uploads nothing
+if a check fails.
+
+A development PC can build the same packages with
+`./gradlew :app:assembleRelease :app:bundleRelease`, once the tools in
+[fedimint-web-runtime.md](fedimint-web-runtime.md) are installed.
 
 ## Steps
 
@@ -23,9 +27,8 @@ and clear "Attach the APK to the GitHub release of that tag".
 
 ## What stops a bad release
 
-- `verifyReleaseFedimintEngine` fails any release build without the Fedimint wallet engine.
-  Without the `third_party/fedimint-web` submodule and its tools, release builds fail on
-  purpose. See [fedimint-web-runtime.md](fedimint-web-runtime.md).
+- Release builds generate the Fedimint wallet engine, and `verifyReleaseFedimintEngine`
+  fails the build if it is still missing from the packaged files.
 - `verifyLatestConcentus` fails any release build whose `concentus` is not the latest
   commit. Pass `-PallowOutdatedConcentus` to release with an older one.
 - The workflow then checks the finished APK and bundle: wallet engine, signing

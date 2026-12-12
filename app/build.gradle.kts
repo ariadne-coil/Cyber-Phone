@@ -83,17 +83,35 @@ val fedimintGeneratedAssetDir = layout.buildDirectory.dir("generated/fedimintRun
 val fedimintRustTargetDir = layout.buildDirectory.dir("intermediates/fedimintRuntime/target")
 val fedimintRuntimeBuildScript = rootProject.file("scripts/build-fedimint-web-runtime.mjs")
 val isWindowsHost = System.getProperty("os.name").startsWith("Windows", ignoreCase = true)
-val hasLocalCargo = isCommandOnPath("cargo")
+// rustup installs here. The runtime script adds it to the PATH itself.
+val hasLocalCargo = isCommandOnPath("cargo") ||
+    File(System.getProperty("user.home"), if (isWindowsHost) ".cargo/bin/cargo.exe" else ".cargo/bin/cargo").exists()
 val hasWsl = isCommandOnPath("wsl")
 val fedimintWslRoot = if (isWindowsHost && !hasLocalCargo) toWslPath(rootProject.projectDir) else null
+
+fun hasFedimintSource() = fedimintSourceRoot.listFiles()?.isNotEmpty() == true
+
+// Release builds always need the engine, so they fetch its pinned source when it is missing.
+val fetchFedimintSource by tasks.registering(Exec::class) {
+    group = "build"
+    description = "Checks out the pinned Fedimint source if it is missing."
+    notCompatibleWithConfigurationCache("Fedimint source checkout depends on the state of the Git submodule.")
+    onlyIf { !hasFedimintSource() }
+    workingDir = rootProject.projectDir
+    commandLine(
+        "git", "-c", "core.longpaths=true",
+        "submodule", "update", "--init", "--depth", "1", "third_party/fedimint-web",
+    )
+}
 
 val generateFedimintWebRuntime by tasks.registering(Exec::class) {
     group = "build"
     description = "Builds the Fedimint Web runtime from pinned source into generated Android assets."
     doNotTrackState("Fedimint runtime generation depends on external toolchain state and submodule contents.")
     notCompatibleWithConfigurationCache("Fedimint runtime generation depends on external toolchain state and submodule contents.")
+    mustRunAfter(fetchFedimintSource)
     onlyIf {
-        val hasSourceCheckout = fedimintSourceRoot.listFiles()?.isNotEmpty() == true
+        val hasSourceCheckout = hasFedimintSource()
         if (!hasSourceCheckout) {
             logger.warn("Fedimint source checkout is not populated; this build will not include the Fedimint wallet engine.")
         }
@@ -284,8 +302,8 @@ tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.con
     dependsOn(generateFedimintWebRuntime)
 }
 
-// The Fedimint engine is generated, and generateFedimintWebRuntime is skipped without the submodule.
-// Release packages must never ship without it, so this check has no override.
+// Release builds generate the Fedimint engine. This makes sure it really ended up in the assets, so
+// a release can never ship without it.
 abstract class VerifyFedimintEngineTask : DefaultTask() {
     @get:InputDirectory
     @get:PathSensitive(PathSensitivity.RELATIVE)
@@ -298,7 +316,7 @@ abstract class VerifyFedimintEngineTask : DefaultTask() {
         if (missing.isNotEmpty()) {
             throw GradleException(
                 "The release is missing the Fedimint wallet engine (${missing.joinToString()}). " +
-                    "Build releases with the \"Release Signed APK\" GitHub workflow, see docs/RELEASING.md."
+                    "See docs/fedimint-web-runtime.md for the tools that build it."
             )
         }
     }
@@ -366,7 +384,7 @@ val verifyLatestConcentus by tasks.registering(VerifyLatestConcentusTask::class)
 }
 
 tasks.matching { it.name == "preReleaseBuild" }.configureEach {
-    dependsOn(verifyLatestConcentus)
+    dependsOn(verifyLatestConcentus, fetchFedimintSource)
 }
 
 tasks.register("verifyReleaseUrlScrub") {

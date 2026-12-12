@@ -51,6 +51,24 @@ the repo lives on a normal drive mount, Gradle falls back to running this genera
 3. Install `wasm-bindgen-cli` matching upstream's pinned `wasm-bindgen` version:
    - `cargo install --locked wasm-bindgen-cli --version 0.2.100`
 
+Release builds do step 1 themselves when the source is missing. Debug builds without the source
+still work, but print a warning and do not include the engine.
+
+### Windows
+
+The engine builds natively, without WSL or Visual Studio:
+
+1. Install Rust with `rustup`, using the `x86_64-pc-windows-gnu` host toolchain, and add the
+   `wasm32-unknown-unknown` target.
+2. Install `clang`: `winget install LLVM.LLVM`
+3. Put `wasm-bindgen.exe` from the official
+   [0.2.100 release](https://github.com/wasm-bindgen/wasm-bindgen/releases/tag/0.2.100)
+   (`x86_64-pc-windows-msvc`) in `%USERPROFILE%\.cargo\bin`. Compiling it with `cargo install`
+   also needs a Windows C compiler.
+
+The build finds these tools in their default locations, so the PATH does not need changing. The
+first engine build takes about 5 minutes, and later ones reuse it.
+
 ## Manual Validation
 
 Run:

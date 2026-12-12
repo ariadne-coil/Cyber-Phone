@@ -35,6 +35,14 @@ if (!existsSync(lockFile)) {
 }
 
 const env = { ...process.env }
+if (process.platform === "win32") {
+  // Windows usually names it "Path". A copy of process.env is case-sensitive, so use one name.
+  const pathValue = process.env.PATH || ""
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase() === "PATH") delete env[key]
+  }
+  env.PATH = pathValue
+}
 const homeDir = env.HOME || env.USERPROFILE || os.homedir()
 if (homeDir) {
   const cargoBin = path.join(homeDir, ".cargo", "bin")
@@ -44,6 +52,14 @@ if (homeDir) {
     if (!pieces.includes(cargoBin)) {
       env.PATH = [cargoBin, currentPath].filter(Boolean).join(path.delimiter)
     }
+  }
+}
+
+// The LLVM installer for Windows does not add clang to the PATH.
+if (process.platform === "win32") {
+  const llvmBin = path.join(process.env.ProgramFiles || "C:\\Program Files", "LLVM", "bin")
+  if (existsSync(llvmBin)) {
+    env.PATH = [env.PATH, llvmBin].filter(Boolean).join(path.delimiter)
   }
 }
 
