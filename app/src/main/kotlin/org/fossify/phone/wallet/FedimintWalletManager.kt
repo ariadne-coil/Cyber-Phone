@@ -292,7 +292,7 @@ object FedimintWalletManager {
     }
 
     /**
-     * Attempts to obtain a federation on-chain deposit address using the SDK raw RPC bridge.
+     * Creates a Bitcoin address whose deposits the federation credits to this wallet.
      *
      * This is used as an automatic fallback when Lightning liquidity bootstrap is unavailable.
      */
@@ -302,69 +302,27 @@ object FedimintWalletManager {
     ): String? {
         if (!ensureStartedBlocking(context, federation)) return null
 
-        val modules = discoverOnchainModuleSelectors(context)
-        val methods = listOf(
-            "generate_address",
-            "generateAddress",
-            "allocate_deposit_address",
-            "allocateDepositAddress",
-            "create_deposit_address",
-            "createDepositAddress",
-            "get_deposit_address",
-            "getDepositAddress",
-            "new_address",
-            "newAddress",
-            "deposit_address",
-            "depositAddress",
-            "wallet_generate_address",
-            "walletGenerateAddress",
+        val result = rawClientRpcBlocking(
+            context = context,
+            module = "wallet",
+            method = "peg_in",
+            payload = JSONObject().put("extra_meta", JSONObject()),
         )
-        val payloads = listOf(
-            JSONObject(),
-            JSONObject().apply { put("extra_meta", JSONObject()) },
-            JSONObject().apply { put("meta", JSONObject()) },
-        )
-
-        val meaningfulErrors = linkedSetOf<String>()
-        var sawUnsupportedRpc = false
-
-        for (module in modules) {
-            for (method in methods) {
-                for (payload in payloads) {
-                    val result = rawClientRpcBlocking(
-                        context = context,
-                        module = module,
-                        method = method,
-                        payload = payload,
-                    )
-                    if (result != null) {
-                        val address = extractOnchainAddress(result)
-                        if (!address.isNullOrBlank()) {
-                            lastError = null
-                            return address
-                        }
-                    }
-
-                    val message = getLastErrorMessage().orEmpty().trim()
-                    if (message.isBlank()) {
-                        continue
-                    }
-                    if (isUnsupportedOnchainRpcError(message)) {
-                        sawUnsupportedRpc = true
-                        continue
-                    }
-                    meaningfulErrors.add(message)
-                }
+        if (result == null) {
+            if (isUnsupportedOnchainRpcError(getLastErrorMessage().orEmpty())) {
+                lastError = RuntimeException(
+                    "Selected federation does not expose on-chain deposit support for automatic top-up."
+                )
             }
+            return null
         }
 
-        val finalMessage = when {
-            meaningfulErrors.isNotEmpty() -> meaningfulErrors.first()
-            sawUnsupportedRpc -> "Selected federation does not expose on-chain deposit support for automatic top-up."
-            else -> "On-chain federation deposit address is unavailable."
+        val address = result.optString("deposit_address").trim()
+        if (!isLikelyBitcoinAddress(address)) {
+            lastError = RuntimeException("On-chain federation deposit address is unavailable.")
+            return null
         }
-        lastError = RuntimeException(finalMessage)
-        return null
+        return address
     }
 
     fun rawClientRpcBlocking(
@@ -857,121 +815,6 @@ object FedimintWalletManager {
             return normalized
         }
         return text
-    }
-
-    private fun extractOnchainAddress(result: JSONObject): String? {
-        val keys = listOf(
-            "address",
-            "deposit_address",
-            "onchain_address",
-            "bitcoin_address",
-            "receive_address",
-            "new_address",
-            "value",
-        )
-        for (key in keys) {
-            val candidate = result.optString(key).orEmpty().trim()
-            if (isLikelyBitcoinAddress(candidate)) {
-                return candidate
-            }
-        }
-
-        val items = result.optJSONArray("items")
-        if (items != null) {
-            for (i in 0 until items.length()) {
-                when (val entry = items.opt(i)) {
-                    is JSONObject -> {
-                        val found = extractOnchainAddress(entry)
-                        if (!found.isNullOrBlank()) return found
-                    }
-                    is String -> {
-                        val trimmed = entry.trim()
-                        if (isLikelyBitcoinAddress(trimmed)) return trimmed
-                    }
-                }
-            }
-        }
-
-        // Nested payload fallback.
-        val nestedKeys = listOf("result", "data", "wallet", "onchain")
-        for (nested in nestedKeys) {
-            val child = result.optJSONObject(nested) ?: continue
-            val found = extractOnchainAddress(child)
-            if (!found.isNullOrBlank()) return found
-        }
-
-        return null
-    }
-
-    private fun discoverOnchainModuleSelectors(context: Context): List<Any> {
-        val modules = linkedSetOf<Any>()
-        modules.add("")
-        modules.add("wallet")
-        modules.add("onchain")
-
-        val config = rawClientRpcBlocking(
-            context = context,
-            module = "",
-            method = "get_config",
-            payload = JSONObject(),
-        )
-        if (config != null) {
-            extractModuleSelectorsFromConfig(config, modules)
-        }
-        return modules.toList()
-    }
-
-    private fun extractModuleSelectorsFromConfig(value: Any?, out: MutableSet<Any>) {
-        when (value) {
-            is JSONObject -> {
-                val kindHints = listOf(
-                    value.optString("kind"),
-                    value.optString("module_kind"),
-                    value.optString("moduleKind"),
-                    value.optString("name"),
-                ).joinToString(" ").lowercase()
-                val looksLikeOnchain = kindHints.contains("wallet") || kindHints.contains("onchain")
-                if (looksLikeOnchain) {
-                    addModuleSelector(value.opt("id"), out)
-                    addModuleSelector(value.opt("module_id"), out)
-                    addModuleSelector(value.opt("moduleId"), out)
-                    addModuleSelector(value.opt("instance_id"), out)
-                    addModuleSelector(value.opt("instanceId"), out)
-                    val alias = value.optString("module")
-                    if (alias.isNotBlank()) {
-                        addModuleSelector(alias, out)
-                    }
-                }
-
-                val keys = value.keys()
-                while (keys.hasNext()) {
-                    val key = keys.next()
-                    extractModuleSelectorsFromConfig(value.opt(key), out)
-                }
-            }
-            is JSONArray -> {
-                for (i in 0 until value.length()) {
-                    extractModuleSelectorsFromConfig(value.opt(i), out)
-                }
-            }
-        }
-    }
-
-    private fun addModuleSelector(raw: Any?, out: MutableSet<Any>) {
-        when (raw) {
-            null -> return
-            is Number -> out.add(raw.toInt())
-            is String -> {
-                val trimmed = raw.trim()
-                if (trimmed.isBlank()) return
-                val asInt = trimmed.toIntOrNull()
-                if (asInt != null) {
-                    out.add(asInt)
-                } else {
-                    out.add(trimmed)
-                }
-            }
-        }
     }
 
     private fun isUnsupportedOnchainRpcError(message: String): Boolean {

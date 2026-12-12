@@ -197,6 +197,11 @@ class Config(context: Context) : BaseConfig(context) {
         get() = prefs.getLong(WALLET_LAST_ONCHAIN_ADDRESS_CREATED_MS, 0L)
         set(value) = prefs.edit { putLong(WALLET_LAST_ONCHAIN_ADDRESS_CREATED_MS, value) }
 
+    // Written to disk at once: losing it could make the app send the same top-up twice.
+    var walletPendingOnchainTopups: String
+        get() = prefs.getString(WALLET_PENDING_ONCHAIN_TOPUPS, "") ?: ""
+        set(value) = prefs.edit(commit = true) { putString(WALLET_PENDING_ONCHAIN_TOPUPS, value) }
+
     var walletLiquidityProviderMode: String
         get() = prefs.getString(WALLET_LIQUIDITY_PROVIDER_MODE, "auto") ?: "auto"
         set(value) = prefs.edit { putString(WALLET_LIQUIDITY_PROVIDER_MODE, value.trim().ifBlank { "auto" }) }

@@ -196,7 +196,7 @@
     <string name="wallet_federation_topup_balance_pending">Top-up payment was submitted, but the federation balance has not updated yet. Please retry shortly.</string>
     <string name="wallet_federation_topup_onchain_address_failed">Could not get a federation deposit address for automatic top-up.</string>
     <string name="wallet_federation_topup_onchain_send_failed">Could not send on-chain funds from %1$s for automatic top-up.</string>
-    <string name="wallet_federation_topup_onchain_pending">Top-up transaction was sent from %1$s (tx: %2$s). Confirmation is still pending; retry payment shortly.</string>
+    <string name="wallet_federation_topup_onchain_pending">An on-chain top-up is on its way to %1$s (tx: %2$s). It arrives after about two hours of Bitcoin confirmations. Retry the payment then.</string>
     <string name="wallet_federation_topup_onchain_disabled">Selected federation does not support on-chain deposits for automatic top-up.</string>
     <string name="wallet_federation_topup_gateway_bootstrap_failed">Automatic top-up in %1$s could not bootstrap Lightning liquidity from gateway hints: %2$s</string>
     <string name="wallet_federation_topup_gateway_pending">Automatic liquidity bootstrap has started in %1$s. Please retry once the channel becomes usable.</string>

@@ -9,7 +9,6 @@ import java.util.Locale
 
 object WalletFederationTopupManager {
     private const val BALANCE_SETTLE_TIMEOUT_MS = 90_000L
-    private const val ONCHAIN_SETTLE_TIMEOUT_MS = 45_000L
     private const val BALANCE_POLL_INTERVAL_MS = 1_500L
     private const val SOURCE_BOOTSTRAP_PENDING_TTL_MS = 90L * 60L * 1000L
 
@@ -438,6 +437,8 @@ object WalletFederationTopupManager {
         val routeHintNodeIds = extractInvoiceRouteHintNodeIds(invoice)
         val lookedUpBalance = currentFederationBalanceSats
             ?: FedimintWalletManager.getBalanceSatsBlocking(context, targetFederation)
+        // Notice an arrived on-chain top-up before the user spends it.
+        OnchainTopupTracker.getPending(context, targetFederation.id, lookedUpBalance)
         val current = when {
             lookedUpBalance != null -> lookedUpBalance
             assumeZeroOnUnknownBalance -> 0L
@@ -526,6 +527,12 @@ object WalletFederationTopupManager {
                     ?: "Could not start target federation wallet"
             )
         }
+
+        OnchainTopupTracker.getPending(
+            context = context,
+            federationId = quote.targetFederation.id,
+            balanceSats = FedimintWalletManager.getBalanceSatsBlocking(context, quote.targetFederation),
+        )?.let { return onchainPendingResult(context, quote, it.txId) }
 
         val sourceCandidates = buildSourceCandidates(context, quote)
         if (sourceCandidates.isEmpty()) {
@@ -709,7 +716,7 @@ object WalletFederationTopupManager {
                         reference = bootstrap.fundingReference,
                     )
                     val canTryOnchainFallback = sourceOnchainSats >= quote.mintAmountSats &&
-                        quote.targetFederation.onchainDepositsDisabled != true
+                        acceptsOnchainTopup(quote.targetFederation)
                     if (!canTryOnchainFallback) {
                         return pending
                     }
@@ -777,7 +784,7 @@ object WalletFederationTopupManager {
                             reference = gatewayBootstrap.fundingReference,
                         )
                         val canTryOnchainFallback = sourceOnchainSats >= quote.mintAmountSats &&
-                            quote.targetFederation.onchainDepositsDisabled != true
+                            acceptsOnchainTopup(quote.targetFederation)
                         if (!canTryOnchainFallback) {
                             return pending
                         }
@@ -798,7 +805,7 @@ object WalletFederationTopupManager {
                 }
             }
 
-            if (sourceOnchainSats >= quote.mintAmountSats && quote.targetFederation.onchainDepositsDisabled != true) {
+            if (sourceOnchainSats >= quote.mintAmountSats && acceptsOnchainTopup(quote.targetFederation)) {
                 val depositAddress = FedimintWalletManager.createOnchainDepositAddressBlocking(
                     context = context,
                     federation = quote.targetFederation,
@@ -817,8 +824,27 @@ object WalletFederationTopupManager {
                     continue
                 }
 
+                // Without the current balance there is no way to tell later whether the deposit has arrived.
+                val balanceBefore = FedimintWalletManager.getBalanceSatsBlocking(context, quote.targetFederation)
+                if (balanceBefore == null) {
+                    errors.add(
+                        FedimintWalletManager.getLastErrorMessage()
+                            ?: context.getString(R.string.wallet_unknown_error)
+                    )
+                    continue
+                }
+
+                // Save the top-up before sending it, so that it cannot be sent twice if the app stops in between.
+                val topup = OnchainTopupTracker.PendingTopup(
+                    txId = "",
+                    amountSats = quote.mintAmountSats,
+                    balanceBeforeSats = balanceBefore,
+                    startedAtMs = System.currentTimeMillis(),
+                )
+                OnchainTopupTracker.save(context, quote.targetFederation.id, topup)
                 val txId = LdkWalletManager.sendOnchain(depositAddress, quote.mintAmountSats)
                 if (txId.isNullOrBlank()) {
+                    OnchainTopupTracker.clear(context, quote.targetFederation.id)
                     errors.add(
                         LdkWalletManager.getLastErrorMessage()
                             ?: context.getString(R.string.wallet_federation_topup_onchain_send_failed, source.name)
@@ -826,31 +852,13 @@ object WalletFederationTopupManager {
                     continue
                 }
 
-                if (waitForFederationBalance(
-                        context = context,
-                        federation = quote.targetFederation,
-                        minRequiredSats = quote.invoiceAmountSats,
-                        timeoutMs = ONCHAIN_SETTLE_TIMEOUT_MS,
-                    )
-                ) {
-                    clearPendingBootstrap(sourceKey)
-                    return TopupResult(success = true, reference = txId)
-                }
-
-                pendingResult = pendingResult ?: TopupResult(
-                    success = false,
-                    pending = true,
-                    errorMessage = context.getString(
-                        R.string.wallet_federation_topup_onchain_pending,
-                        source.name,
-                        txId,
-                    ),
-                    reference = txId,
-                )
-                continue
+                // Stop here: another source would pay for the same top-up again.
+                OnchainTopupTracker.save(context, quote.targetFederation.id, topup.copy(txId = txId))
+                clearPendingBootstrap(sourceKey)
+                return onchainPendingResult(context, quote, txId)
             }
 
-            if (sourceOnchainSats >= quote.mintAmountSats && quote.targetFederation.onchainDepositsDisabled == true) {
+            if (sourceOnchainSats >= quote.mintAmountSats && !acceptsOnchainTopup(quote.targetFederation)) {
                 errors.add(context.getString(R.string.wallet_federation_topup_onchain_disabled))
             }
 
@@ -878,6 +886,27 @@ object WalletFederationTopupManager {
             errorMessage = summary.ifBlank {
                 context.getString(R.string.wallet_federation_topup_unavailable)
             }
+        )
+    }
+
+    /**
+     * Only for real bitcoin. "Testnet" federations may run on signet, where addresses look the same as on testnet, so
+     * coins from the testnet wallet would never arrive.
+     */
+    internal fun acceptsOnchainTopup(federation: FederationEntry): Boolean {
+        return federation.onchainDepositsDisabled != true && isMainnetLikeNetwork(federation.network)
+    }
+
+    private fun onchainPendingResult(context: Context, quote: TopupQuote, txId: String): TopupResult {
+        return TopupResult(
+            success = false,
+            pending = true,
+            errorMessage = context.getString(
+                R.string.wallet_federation_topup_onchain_pending,
+                quote.targetFederation.name,
+                txId.ifBlank { "?" },
+            ),
+            reference = txId.ifBlank { null },
         )
     }
 
