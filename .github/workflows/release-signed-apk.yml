@@ -6,24 +6,35 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to upload assets to (for manual runs)"
-        required: true
+        description: "Release tag to build. Leave empty to build the selected branch without a release."
+        required: false
         type: string
+      upload_apk:
+        description: "Attach the APK to the GitHub release of that tag"
+        required: false
+        default: true
+        type: boolean
 
 jobs:
   build-and-upload-signed-apk:
-    name: Build and upload signed APK
+    name: Build and verify signed APK and Play bundle
     runs-on: ubuntu-latest
     permissions:
       contents: write
 
     env:
       APK_PATH: app/build/outputs/apk/release/app-release.apk
+      AAB_PATH: app/build/outputs/bundle/release/app-release.aab
+      MAPPING_PATH: app/build/outputs/mapping/release/mapping.txt
+      RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      # SHA-256 of the release signing certificate. This is public: it is in every APK.
+      EXPECTED_CERT_SHA256: 659080989f6a46824fa7ec1a2419eb980d6232bc92474b5f50320abbae5eb9eb
 
     steps:
       - name: Checkout
         uses: actions/checkout@v6
         with:
+          ref: ${{ github.event.release.tag_name || inputs.tag || github.sha }}
           submodules: recursive
 
       - name: Set up JDK 17
@@ -76,50 +87,111 @@ jobs:
             echo "SIGNING_STORE_PASSWORD=$SIGNING_STORE_PASSWORD"
           } >> "$GITHUB_ENV"
 
-      - name: Build signed release APK
-        run: ./gradlew --no-daemon :app:assembleRelease
+      - name: Build signed release APK and Play bundle
+        run: ./gradlew --no-daemon :app:assembleRelease :app:bundleRelease
 
-      - name: Resolve release tag
+      # Checks the finished files, so nothing incomplete or wrongly signed is uploaded.
+      - name: Verify release packages
         run: |
           set -euo pipefail
-          if [ "${{ github.event_name }}" = "release" ]; then
-            TAG="${{ github.event.release.tag_name }}"
-          else
-            TAG="${{ inputs.tag }}"
+          fail() { echo "::error::$1"; exit 1; }
+
+          VERSION_NAME=$(grep -E '^VERSION_NAME=' gradle.properties | cut -d'=' -f2- | tr -d '\r')
+          VERSION_CODE=$(grep -E '^VERSION_CODE=' gradle.properties | cut -d'=' -f2- | tr -d '\r')
+          if [ -n "$RELEASE_TAG" ] && [ "$RELEASE_TAG" != "v$VERSION_NAME" ]; then
+            fail "Tag $RELEASE_TAG does not match VERSION_NAME $VERSION_NAME"
           fi
-          if [ -z "$TAG" ]; then
-            echo "::error::Unable to determine release tag"
-            exit 1
-          fi
-          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+
+          check_engine() {
+            for file in fedimint_client_wasm.js fedimint_client_wasm_bg.wasm; do
+              size=$({ unzip -l "$1" "$2/fedimint/$file" 2>/dev/null || true; } | awk -v f="$2/fedimint/$file" '$4 == f {print $1}')
+              [ "${size:-0}" -gt 0 ] || fail "$1 is missing the Fedimint wallet engine file $file"
+              echo "$1: $file ($size bytes)"
+            done
+          }
+          [ -f "$APK_PATH" ] || fail "Signed APK not found at $APK_PATH"
+          [ -f "$AAB_PATH" ] || fail "Signed bundle not found at $AAB_PATH"
+          check_engine "$APK_PATH" assets
+          check_engine "$AAB_PATH" base/assets
+
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          APK_CERT=$({ "$BUILD_TOOLS/apksigner" verify --print-certs "$APK_PATH" || true; } | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+          [ "$APK_CERT" = "$EXPECTED_CERT_SHA256" ] || fail "Unexpected APK signing certificate: ${APK_CERT:-none}"
+          VERIFY_OUTPUT=$(jarsigner -verify "$AAB_PATH" 2>&1 || true)
+          grep -q '^jar verified' <<< "$VERIFY_OUTPUT" || fail "The bundle signature is not valid"
+          # jarsigner only warns about files added after signing.
+          ! grep -qi 'unsigned entries' <<< "$VERIFY_OUTPUT" || fail "The bundle contains unsigned files"
+          AAB_CERT=$({ keytool -printcert -jarfile "$AAB_PATH" || true; } | sed -n 's/^.*SHA256: //p' | sed -n 1p | tr -d ':' | tr 'A-F' 'a-f')
+          [ "$AAB_CERT" = "$EXPECTED_CERT_SHA256" ] || fail "Unexpected bundle signing certificate: ${AAB_CERT:-none}"
+
+          BADGING=$("$BUILD_TOOLS/aapt2" dump badging "$APK_PATH")
+          grep -q "versionCode='$VERSION_CODE' versionName='$VERSION_NAME'" <<< "$BADGING" ||
+            fail "The APK version is not $VERSION_NAME ($VERSION_CODE)"
+
+          echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
+          echo "VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
 
       - name: Stage versioned release assets
         run: |
           set -euo pipefail
-          if [ ! -f "$APK_PATH" ]; then
-            echo "::error::Signed APK not found at $APK_PATH"
-            exit 1
+          APK_DIR="$RUNNER_TEMP/release-assets"
+          PLAY_DIR="$RUNNER_TEMP/play-bundle"
+          APK_NAME="CyberPhone-v$VERSION_NAME.apk"
+          PLAY_NAME="CyberPhone-v$VERSION_NAME-play-v$VERSION_CODE"
+          mkdir -p "$APK_DIR" "$PLAY_DIR"
+
+          cp "$APK_PATH" "$APK_DIR/$APK_NAME"
+          (cd "$APK_DIR" && sha256sum "$APK_NAME" > "$APK_NAME.sha256")
+
+          cp "$AAB_PATH" "$PLAY_DIR/$PLAY_NAME.aab"
+          cp "$MAPPING_PATH" "$PLAY_DIR/$PLAY_NAME-mapping.txt"
+          NOTES="fastlane/metadata/android/en-US/changelogs/$VERSION_CODE.txt"
+          if [ -f "$NOTES" ]; then
+            cp "$NOTES" "$PLAY_DIR/$PLAY_NAME-whats-new.txt"
+          else
+            echo "::warning::No Play release notes found at $NOTES"
           fi
+          (cd "$PLAY_DIR" && sha256sum "$PLAY_NAME.aab" > "$PLAY_NAME.aab.sha256")
 
-          ASSET_DIR="$RUNNER_TEMP/release-assets"
-          ASSET_NAME="CyberPhone-${RELEASE_TAG}.apk"
-          ASSET_PATH="$ASSET_DIR/$ASSET_NAME"
-          mkdir -p "$ASSET_DIR"
-          cp "$APK_PATH" "$ASSET_PATH"
-          sha256sum "$ASSET_PATH" > "$ASSET_PATH.sha256"
+          {
+            echo "### Cyber Phone $VERSION_NAME ($VERSION_CODE)"
+            echo "- Built from \`$(git rev-parse HEAD)\`"
+            echo "- Play bundle: download the \`$PLAY_NAME\` artifact below and upload its \`.aab\` to Play Console."
+            echo ""
+            echo '```'
+            cat "$APK_DIR"/*.sha256 "$PLAY_DIR"/*.sha256
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
-          echo "RELEASE_APK_PATH=$ASSET_PATH" >> "$GITHUB_ENV"
-          echo "RELEASE_APK_SHA_PATH=$ASSET_PATH.sha256" >> "$GITHUB_ENV"
-          echo "RELEASE_APK_NAME=$ASSET_NAME" >> "$GITHUB_ENV"
+          echo "APK_DIR=$APK_DIR" >> "$GITHUB_ENV"
+          echo "APK_NAME=$APK_NAME" >> "$GITHUB_ENV"
+          echo "PLAY_DIR=$PLAY_DIR" >> "$GITHUB_ENV"
+          echo "PLAY_NAME=$PLAY_NAME" >> "$GITHUB_ENV"
+
+      - name: Upload Play bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.PLAY_NAME }}
+          path: ${{ env.PLAY_DIR }}
+          if-no-files-found: error
+
+      - name: Upload signed APK (backup)
+        uses: actions/upload-artifact@v7
+        with:
+          name: signed-${{ env.APK_NAME }}
+          path: ${{ env.APK_DIR }}
+          if-no-files-found: error
 
       - name: Upload signed APK to GitHub release
+        if: github.event_name == 'release' || (inputs.tag != '' && inputs.upload_apk)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          gh release upload "$RELEASE_TAG" "$RELEASE_APK_PATH" "$RELEASE_APK_SHA_PATH" --clobber
+          gh release upload "$RELEASE_TAG" "$APK_DIR/$APK_NAME" "$APK_DIR/$APK_NAME.sha256" --clobber
 
       - name: Remove legacy generic release assets
+        if: github.event_name == 'release' || (inputs.tag != '' && inputs.upload_apk)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -127,12 +199,3 @@ jobs:
           for legacy in app-release.apk app-release.apk.sha256; do
             gh release delete-asset "$RELEASE_TAG" "$legacy" -y || true
           done
-
-      - name: Upload workflow artifacts (backup)
-        uses: actions/upload-artifact@v7
-        with:
-          name: signed-${{ env.RELEASE_APK_NAME }}
-          path: |
-            ${{ env.RELEASE_APK_PATH }}
-            ${{ env.RELEASE_APK_SHA_PATH }}
-          if-no-files-found: error

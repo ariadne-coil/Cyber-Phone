@@ -31,6 +31,14 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Install wasm-bindgen CLI
+        run: cargo install wasm-bindgen-cli --version 0.2.100 --locked
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
 

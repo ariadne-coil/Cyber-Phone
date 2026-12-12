@@ -1,3 +1,4 @@
+import com.android.build.api.artifact.SingleArtifact
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 import java.io.ByteArrayOutputStream
@@ -94,7 +95,7 @@ val generateFedimintWebRuntime by tasks.registering(Exec::class) {
     onlyIf {
         val hasSourceCheckout = fedimintSourceRoot.listFiles()?.isNotEmpty() == true
         if (!hasSourceCheckout) {
-            logger.lifecycle("Fedimint source checkout is not populated; using checked-in Android assets.")
+            logger.warn("Fedimint source checkout is not populated; this build will not include the Fedimint wallet engine.")
         }
         hasSourceCheckout
     }
@@ -281,6 +282,41 @@ tasks.register("testClasses") {
 
 tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.configureEach {
     dependsOn(generateFedimintWebRuntime)
+}
+
+// The Fedimint engine is generated, and generateFedimintWebRuntime is skipped without the submodule.
+// Release packages must never ship without it, so this check has no override.
+abstract class VerifyFedimintEngineTask : DefaultTask() {
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val mergedAssets: DirectoryProperty
+
+    @TaskAction
+    fun verify() {
+        val missing = listOf("fedimint_client_wasm.js", "fedimint_client_wasm_bg.wasm")
+            .filter { mergedAssets.file("fedimint/$it").get().asFile.length() == 0L }
+        if (missing.isNotEmpty()) {
+            throw GradleException(
+                "The release is missing the Fedimint wallet engine (${missing.joinToString()}). " +
+                    "Build releases with the \"Release Signed APK\" GitHub workflow, see docs/RELEASING.md."
+            )
+        }
+    }
+}
+
+androidComponents {
+    onVariants(selector().withBuildType("release")) { variant ->
+        val variantName = variant.name.replaceFirstChar { it.uppercase() }
+        val verifyFedimintEngine = tasks.register<VerifyFedimintEngineTask>("verify${variantName}FedimintEngine") {
+            group = "verification"
+            description = "Fails if the Fedimint wallet engine is missing from the ${variant.name} assets."
+            mergedAssets.set(variant.artifacts.get(SingleArtifact.ASSETS))
+        }
+        val packageTasks = setOf("package$variantName", "package${variantName}Bundle")
+        tasks.matching { it.name in packageTasks }.configureEach {
+            dependsOn(verifyFedimintEngine)
+        }
+    }
 }
 
 // concentus is pinned to a commit because upstream publishes no releases, so Dependabot never
