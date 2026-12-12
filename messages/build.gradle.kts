@@ -90,4 +90,5 @@ dependencies {
     implementation(libs.mediapipe.tasks.text)
     detektPlugins(libs.compose.detekt)
     testImplementation(libs.junit)
+    testImplementation(libs.robolectric)
 }
