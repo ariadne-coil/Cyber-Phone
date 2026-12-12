@@ -1,0 +1,8 @@
+v0.7.0
+
+- Fixed a crash when turning on the app lock.
+- The on-device AI spam filter works again.
+- Large mesh messages and attachments now arrive. Both phones need this version.
+- The wallet's federation list updates again.
+- Updated the wallet engine. Your wallet is converted on first start and your recovery words stay the same.
+- Security updates for many built-in libraries.

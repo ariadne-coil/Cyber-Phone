@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.7.0 (2026-12-12)
+- App lock: turning it on no longer crashes the app. Pattern and PIN work on all supported Android versions, fingerprint on Android 11 and newer.
+- Spam protection: the on-device AI spam filter works again in release builds. A build step had removed parts it needs, so it never ran.
+- Wallet/federations: the federation list updates again. An update never removes a federation you have, or changes its wallet. New federations only appear when Fedi lists them as public and open.
+- Wallet/top-up: paying from a federation with too little balance can now fall back to an on-chain deposit, where the federation accepts those. A deposit takes about two hours to confirm. Until it arrives, retrying the payment does not send bitcoin again.
+- Wallet/engine: updated Fedimint from a development snapshot to v0.13.1. The first start converts each wallet to a new file format. Recovery words stay the same.
+- Mesh: messages and attachments over 68 KB now arrive, and lost packets are requested again. The receiving phone needs this version.
+- Security: updated all libraries with known vulnerabilities. Releases now stop if a library in the app has a known serious one.
+- Toolchain: compiled against Android 37. OkHttp 5.5.1, Bouncy Castle 1.87, MessagePack 0.9.12, Lifecycle 2.11.1. MediaPipe stays at 0.10.26.1, because newer versions do not run on Android 8.
+
 ## v0.6.9 (2026-12-11)
 - Mesh calls: updated the Concentus audio library to its latest version. It fixes silent playback of audio received at a higher sample rate than the one it is played at. Call audio at the two existing quality settings is unchanged.
 - Release: v0.6.8 was not published on GitHub, so its entry below lists everything else new since v0.6.2.
