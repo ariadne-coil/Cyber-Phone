@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.7.1 (2026-12-12)
+- Wallet: stays completely idle until you open it. Before, the app asked a price server every hour and downloaded Fedi's federation list every day, also for people who never use the wallet. Amounts in dollars are hidden when the last known price is older than a day.
+- Wallet: the app stays open when Android stops the wallet engine, for example because memory is low.
+- Messages/encryption: encrypted texts can be read by the other person again. Each phone used its own conversation number for the key, and those numbers usually differ. Both phones need this version. A text is never sent unencrypted when its key is missing, the app says so instead.
+- Messages: mesh messages and scheduled messages are no longer deleted when the Messages tab opens for the first time. An empty inbox no longer shows an error.
+- Mesh: texts and call invites typed on the phone are really sent over Wi-Fi, also the first one in a conversation.
+- Mesh: photos and long texts are no longer also broadcast unencrypted to everyone nearby. Large transfers are much faster and no longer get stuck.
+- Mesh: messages with a wrong signature are dropped, and unverified senders are marked. A caller's name is only shown when the caller has proven it. Damaged packets can no longer crash the app.
+- Mesh calls: a call goes on when you leave the app or lock the phone. The notification shows the running call and leads back to it.
+- Security: other apps can no longer start calls or open archived and deleted messages through Cyber Phone without permission.
+- Navigation: the first tap on the bottom bar after starting the app is no longer undone.
+
 ## v0.7.0 (2026-12-12)
 - App lock: turning it on no longer crashes the app. Pattern and PIN work on all supported Android versions, fingerprint on Android 11 and newer.
 - Spam protection: the on-device AI spam filter works again in release builds. A build step had removed parts it needs, so it never ran.

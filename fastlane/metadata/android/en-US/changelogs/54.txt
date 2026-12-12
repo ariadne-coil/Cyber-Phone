@@ -1,0 +1,9 @@
+v0.7.1
+
+- The wallet stays idle until you open it.
+- Encrypted texts can be read by the other person again. Both phones need this version.
+- Mesh texts, photos and calls work over Wi-Fi. Calls go on when you leave the app.
+- Emoji reactions, group MMS and an audio player in Messages.
+- App lock and the AI spam filter work again.
+- New wallet engine. Your recovery words stay the same.
+- Security fixes: please update.
