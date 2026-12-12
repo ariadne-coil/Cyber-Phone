@@ -105,6 +105,7 @@ interface MessagesDao {
     @Query("DELETE FROM recycle_bin_messages WHERE id IN (SELECT id FROM messages WHERE thread_id = :threadId)")
     fun deleteThreadMessagesFromRecycleBin(threadId: Long)
 
-    @Query("DELETE FROM messages")
-    fun deleteAll()
+    /** Keeps mesh messages, whose thread ids are negative, and scheduled ones. Android has no copy of those. */
+    @Query("DELETE FROM messages WHERE thread_id >= 0 AND is_scheduled = 0")
+    fun deleteAllThatCanBeReloaded()
 }

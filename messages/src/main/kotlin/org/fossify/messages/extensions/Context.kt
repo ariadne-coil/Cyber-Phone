@@ -1530,7 +1530,7 @@ fun Context.getFileSizeFromUri(uri: Uri): Long {
 fun Context.clearAllMessagesIfNeeded(callback: () -> Unit) {
     if (!config.wasDbCleared) {
         ensureBackgroundThread {
-            messagesDB.deleteAll()
+            messagesDB.deleteAllThatCanBeReloaded()
             config.wasDbCleared = true
             Handler(Looper.getMainLooper()).post(callback)
         }
