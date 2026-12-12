@@ -10,41 +10,41 @@ import org.json.JSONObject
  */
 object OnchainTopupTracker {
     private const val EXPIRY_MS = 3L * 24L * 60L * 60L * 1000L
+    private val ENDED_STATES = setOf("Claimed", "Failed")
     private val lock = Any()
 
     /** @param txId blank until the transaction has been sent */
-    data class PendingTopup(val txId: String, val amountSats: Long, val balanceBeforeSats: Long, val startedAtMs: Long)
+    data class PendingTopup(val txId: String, val operationId: String, val startedAtMs: Long)
 
     fun save(context: Context, federationId: String, topup: PendingTopup) = update(context) { all ->
         all.put(
             federationId,
             JSONObject()
                 .put("tx", topup.txId)
-                .put("amount", topup.amountSats)
-                .put("balance", topup.balanceBeforeSats)
+                .put("operation", topup.operationId)
                 .put("started", topup.startedAtMs)
         )
     }
 
     fun clear(context: Context, federationId: String) = update(context) { it.remove(federationId) }
 
-    /** Returns the top-up that is still on its way. Forgets it once [balanceSats] shows that it has arrived. */
+    /**
+     * Returns the top-up that is still on its way, and forgets it once [getDepositState] says that it has ended.
+     * An unknown state (null) counts as on its way, because sending twice is worse than waiting.
+     */
     fun getPending(
         context: Context,
         federationId: String,
-        balanceSats: Long?,
         nowMs: Long = System.currentTimeMillis(),
+        getDepositState: (operationId: String) -> String?,
     ): PendingTopup? {
         val saved = synchronized(lock) { read(context).optJSONObject(federationId) } ?: return null
         val topup = PendingTopup(
             txId = saved.optString("tx"),
-            amountSats = saved.optLong("amount"),
-            balanceBeforeSats = saved.optLong("balance"),
+            operationId = saved.optString("operation"),
             startedAtMs = saved.optLong("started"),
         )
-        // The federation may keep a fee, so the full amount does not have to arrive.
-        val hasArrived = balanceSats != null && balanceSats - topup.balanceBeforeSats >= (topup.amountSats + 1L) / 2L
-        if (hasArrived || nowMs - topup.startedAtMs > EXPIRY_MS) {
+        if (nowMs - topup.startedAtMs > EXPIRY_MS || getDepositState(topup.operationId) in ENDED_STATES) {
             clear(context, federationId)
             return null
         }

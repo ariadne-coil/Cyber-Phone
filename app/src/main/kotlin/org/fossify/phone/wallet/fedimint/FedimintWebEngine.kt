@@ -32,7 +32,7 @@ import java.util.concurrent.atomic.AtomicInteger
 object FedimintWebEngine {
     private const val TAG = "FedimintWebEngine"
     // Versioned query forces WebView to load the latest bundled engine script after updates.
-    private const val ENGINE_URL = "https://appassets.androidplatform.net/assets/fedimint/engine.html?v=20260217d"
+    private const val ENGINE_URL = "https://appassets.androidplatform.net/assets/fedimint/engine.html?v=20261212"
     private const val ENGINE_HOST = "appassets.androidplatform.net"
     private const val ENGINE_SCHEME = "https"
 

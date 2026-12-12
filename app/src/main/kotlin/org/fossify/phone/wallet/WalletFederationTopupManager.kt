@@ -437,8 +437,6 @@ object WalletFederationTopupManager {
         val routeHintNodeIds = extractInvoiceRouteHintNodeIds(invoice)
         val lookedUpBalance = currentFederationBalanceSats
             ?: FedimintWalletManager.getBalanceSatsBlocking(context, targetFederation)
-        // Notice an arrived on-chain top-up before the user spends it.
-        OnchainTopupTracker.getPending(context, targetFederation.id, lookedUpBalance)
         val current = when {
             lookedUpBalance != null -> lookedUpBalance
             assumeZeroOnUnknownBalance -> 0L
@@ -528,11 +526,9 @@ object WalletFederationTopupManager {
             )
         }
 
-        OnchainTopupTracker.getPending(
-            context = context,
-            federationId = quote.targetFederation.id,
-            balanceSats = FedimintWalletManager.getBalanceSatsBlocking(context, quote.targetFederation),
-        )?.let { return onchainPendingResult(context, quote, it.txId) }
+        OnchainTopupTracker.getPending(context, quote.targetFederation.id) { operationId ->
+            FedimintWalletManager.getOnchainDepositStateBlocking(context, quote.targetFederation, operationId)
+        }?.let { return onchainPendingResult(context, quote, it.txId) }
 
         val sourceCandidates = buildSourceCandidates(context, quote)
         if (sourceCandidates.isEmpty()) {
@@ -806,11 +802,11 @@ object WalletFederationTopupManager {
             }
 
             if (sourceOnchainSats >= quote.mintAmountSats && acceptsOnchainTopup(quote.targetFederation)) {
-                val depositAddress = FedimintWalletManager.createOnchainDepositAddressBlocking(
+                val deposit = FedimintWalletManager.createOnchainDepositAddressBlocking(
                     context = context,
                     federation = quote.targetFederation,
                 )
-                if (depositAddress.isNullOrBlank()) {
+                if (deposit == null) {
                     val depositError = FedimintWalletManager.getLastErrorMessage().orEmpty()
                     errors.add(
                         if (isOnchainDepositUnsupported(depositError)) {
@@ -824,25 +820,14 @@ object WalletFederationTopupManager {
                     continue
                 }
 
-                // Without the current balance there is no way to tell later whether the deposit has arrived.
-                val balanceBefore = FedimintWalletManager.getBalanceSatsBlocking(context, quote.targetFederation)
-                if (balanceBefore == null) {
-                    errors.add(
-                        FedimintWalletManager.getLastErrorMessage()
-                            ?: context.getString(R.string.wallet_unknown_error)
-                    )
-                    continue
-                }
-
                 // Save the top-up before sending it, so that it cannot be sent twice if the app stops in between.
                 val topup = OnchainTopupTracker.PendingTopup(
                     txId = "",
-                    amountSats = quote.mintAmountSats,
-                    balanceBeforeSats = balanceBefore,
+                    operationId = deposit.operationId,
                     startedAtMs = System.currentTimeMillis(),
                 )
                 OnchainTopupTracker.save(context, quote.targetFederation.id, topup)
-                val txId = LdkWalletManager.sendOnchain(depositAddress, quote.mintAmountSats)
+                val txId = LdkWalletManager.sendOnchain(deposit.address, quote.mintAmountSats)
                 if (txId.isNullOrBlank()) {
                     OnchainTopupTracker.clear(context, quote.targetFederation.id)
                     errors.add(

@@ -13,37 +13,42 @@ import org.robolectric.RuntimeEnvironment
 @RunWith(RobolectricTestRunner::class)
 class OnchainTopupTrackerTest {
     private val context = RuntimeEnvironment.getApplication()
-    private val topup = PendingTopup(txId = "tx1", amountSats = 10_000, balanceBeforeSats = 500, startedAtMs = 1_000)
+    private val topup = PendingTopup(txId = "tx1", operationId = "op1", startedAtMs = 1_000)
 
     @Test
-    fun blocksASecondTopupUntilTheFirstOneArrives() {
-        assertNull(pending(balance = 500))
+    fun blocksASecondTopupUntilTheFirstOneIsCredited() {
+        assertNull(pending(state = "WaitingForTransaction"))
         OnchainTopupTracker.save(context, "fed", topup)
 
-        assertEquals(topup, pending(balance = 500))
-        assertEquals("unknown balance", topup, pending(balance = null))
-        assertEquals("spent some of it", topup, pending(balance = 0))
-        assertEquals("an unrelated small payment", topup, pending(balance = 1_500))
-        assertNull("other federations are not affected", OnchainTopupTracker.getPending(context, "other", 500, 2_000))
+        for (state in listOf("WaitingForTransaction", "WaitingForConfirmation", "Confirmed", null)) {
+            assertEquals("$state", topup, pending(state))
+        }
+        assertNull("other federations are not affected", OnchainTopupTracker.getPending(context, "other", 2_000) { error("asked") })
 
-        assertNull("arrived, less a fee", pending(balance = 10_400))
-        assertNull("stays forgotten after spending it", pending(balance = 500))
+        assertNull(pending(state = "Claimed"))
+        assertNull("stays forgotten", pending(state = "WaitingForTransaction"))
+    }
+
+    @Test
+    fun aFailedDepositDoesNotBlock() {
+        OnchainTopupTracker.save(context, "fed", topup)
+        assertNull(pending(state = "Failed"))
     }
 
     @Test
     fun aTopupThatWasBeingSentAlsoBlocks() {
         OnchainTopupTracker.save(context, "fed", topup.copy(txId = ""))
-        assertEquals("", pending(balance = 500)!!.txId)
+        assertEquals("", pending(state = null)!!.txId)
         OnchainTopupTracker.clear(context, "fed")
-        assertNull(pending(balance = 500))
+        assertNull(pending(state = null))
     }
 
     @Test
     fun givesUpAfterThreeDays() {
         OnchainTopupTracker.save(context, "fed", topup)
         val threeDays = 3 * 24 * 60 * 60 * 1_000L
-        assertEquals(topup, pending(balance = 500, now = 1_000 + threeDays))
-        assertNull(pending(balance = 500, now = 1_001 + threeDays))
+        assertEquals(topup, pending(state = null, now = 1_000 + threeDays))
+        assertNull(pending(state = null, now = 1_001 + threeDays))
     }
 
     @Test
@@ -58,5 +63,8 @@ class OnchainTopupTrackerTest {
         assertFalse(accepts(null, false))
     }
 
-    private fun pending(balance: Long?, now: Long = 2_000) = OnchainTopupTracker.getPending(context, "fed", balance, now)
+    private fun pending(state: String?, now: Long = 2_000) = OnchainTopupTracker.getPending(context, "fed", now) { operationId ->
+        assertEquals("op1", operationId)
+        state
+    }
 }

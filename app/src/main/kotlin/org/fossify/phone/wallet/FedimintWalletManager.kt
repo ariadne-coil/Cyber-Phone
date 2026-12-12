@@ -32,6 +32,12 @@ object FedimintWalletManager {
         val operationId: String?,
     )
 
+    /** @param operationId identifies deposits to this address, see [getOnchainDepositStateBlocking] */
+    data class OnchainDepositAddress(
+        val address: String,
+        val operationId: String,
+    )
+
     @Volatile
     private var federationId: String? = null
 
@@ -299,7 +305,7 @@ object FedimintWalletManager {
     fun createOnchainDepositAddressBlocking(
         context: Context,
         federation: FederationEntry,
-    ): String? {
+    ): OnchainDepositAddress? {
         if (!ensureStartedBlocking(context, federation)) return null
 
         val result = rawClientRpcBlocking(
@@ -318,11 +324,37 @@ object FedimintWalletManager {
         }
 
         val address = result.optString("deposit_address").trim()
-        if (!isLikelyBitcoinAddress(address)) {
+        val operationId = result.optString("operation_id").trim()
+        if (!isLikelyBitcoinAddress(address) || operationId.isBlank()) {
             lastError = RuntimeException("On-chain federation deposit address is unavailable.")
             return null
         }
-        return address
+        return OnchainDepositAddress(address, operationId)
+    }
+
+    /**
+     * Returns how far a deposit is: "WaitingForTransaction", "WaitingForConfirmation", "Confirmed", "Claimed" once it is
+     * part of the balance, or "Failed". Returns null when the wallet engine cannot tell.
+     */
+    fun getOnchainDepositStateBlocking(
+        context: Context,
+        federation: FederationEntry,
+        operationId: String,
+    ): String? {
+        if (!ensureStartedBlocking(context, federation)) return null
+
+        return try {
+            val res = FedimintWebEngine.callBlocking(
+                context = context,
+                method = "depositState",
+                params = JSONObject().put("operationId", operationId),
+                timeoutMs = RAW_RPC_TIMEOUT_MS,
+            ) ?: return null
+            JSONObject(res).optJSONObject("result")?.optString("state")?.takeIf { it.isNotBlank() && it != "null" }
+        } catch (t: Throwable) {
+            lastError = t
+            null
+        }
     }
 
     fun rawClientRpcBlocking(

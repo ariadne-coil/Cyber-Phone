@@ -480,6 +480,36 @@
             return ok(res);
           }
 
+          if (method === "depositState") {
+            const bridgeClient = getWalletClientBridge(w);
+            if (!bridgeClient || typeof bridgeClient.rpcStream !== "function") {
+              throw new Error("Fedimint runtime does not expose raw RPC bridge");
+            }
+            // The stream always starts at "WaitingForTransaction" and then catches up, so wait for the last state.
+            const state = await new Promise((resolve, reject) => {
+              let last = null;
+              let unsubscribe = () => {};
+              const finish = (settle, value) => {
+                clearTimeout(timer);
+                unsubscribe();
+                settle(value);
+              };
+              const timer = setTimeout(() => finish(resolve, last), Number(p.waitMs || 15000));
+              unsubscribe = bridgeClient.rpcStream(
+                "wallet",
+                "subscribe_deposit",
+                { operation_id: String(p.operationId || "") },
+                (data) => {
+                  last = typeof data === "string" ? data : Object.keys(data || {})[0] || last;
+                  if (last === "Claimed" || last === "Failed") finish(resolve, last);
+                },
+                (error) => finish(reject, error),
+                () => finish(resolve, last)
+              );
+            });
+            return ok({ state });
+          }
+
           if (method === "spendNotes") {
             const amountMsats = Number(p.amountMsats || 0);
             const tryCancelAfterSecs = Number(p.tryCancelAfterSecs || 86400);
