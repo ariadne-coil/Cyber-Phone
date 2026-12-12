@@ -243,6 +243,7 @@ import org.fossify.mesh.lxmf.LxmfAttachments
 import org.fossify.mesh.lxmf.LxmfRouter
 import org.fossify.messages.views.RichContentEditText
 import org.fossify.mesh.lxmf.LxmfStore
+import org.fossify.mesh.rns.RnsNode
 import org.greenrobot.eventbus.EventBus
 import org.greenrobot.eventbus.Subscribe
 import org.greenrobot.eventbus.ThreadMode
@@ -1666,6 +1667,7 @@ class ThreadActivity : SimpleActivity() {
         participants.firstOrNull()?.let { contact ->
             E2eManager.ensureSharedSecretFromContact(this, threadId, contact)
         }
+        lookUpMeshContact()
     }
 
     private fun isMeshThread(): Boolean {
@@ -1703,6 +1705,20 @@ class ThreadActivity : SimpleActivity() {
                 }
                 tooltipText = getString(org.fossify.commons.R.string.more_info)
             }
+        }
+    }
+
+    /** Asks the mesh where this contact is, because the first message would fail while the app is still looking. */
+    private fun lookUpMeshContact() {
+        if (participants.size != 1 || !RnsNode.isRunning()) return
+        ensureBackgroundThread {
+            val address = if (isMeshThread()) {
+                participants.getAddresses().firstOrNull()
+            } else {
+                MeshDiscoveryManager.getMeshAddressForContact(this, participants.first())
+            }
+            val hash = address?.let { LxmfAddress.decode(LxmfAddress.normalize(it)) } ?: return@ensureBackgroundThread
+            RnsNode.requestPath(hash)
         }
     }
 

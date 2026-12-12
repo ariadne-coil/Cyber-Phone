@@ -8,6 +8,8 @@ import java.net.MulticastSocket
 import java.net.NetworkInterface
 import java.net.SocketAddress
 import java.util.LinkedHashMap
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
@@ -25,11 +27,18 @@ class RnsUdpInterface(
     // Test hook: allow remembering loopback peers on local JVM transports.
     private val allowLoopbackPeers: Boolean = false
 ) : RnsInterface {
+    private companion object {
+        const val OUTGOING_QUEUE_SIZE = 2048
+        const val MAX_QUEUE_WAIT_MS = 20L
+    }
+
     private val running = AtomicBoolean(false)
     private var socket: DatagramSocket? = null
     private var multicastGroup: InetAddress? = null
     private var multicastInterface: NetworkInterface? = null
     private var thread: Thread? = null
+    private var sendThread: Thread? = null
+    private val outgoing = ArrayBlockingQueue<ByteArray>(OUTGOING_QUEUE_SIZE)
     private val peers = LinkedHashMap<InetAddress, Long>()
     private val rxCount = AtomicLong(0L)
     private val txCount = AtomicLong(0L)
@@ -133,6 +142,18 @@ class RnsUdpInterface(
             }
         }.apply { isDaemon = true }
         thread?.start()
+
+        outgoing.clear()
+        sendThread = Thread {
+            while (running.get()) {
+                try {
+                    sendNow(outgoing.take())
+                } catch (_: InterruptedException) {
+                    break
+                }
+            }
+        }.apply { isDaemon = true }
+        sendThread?.start()
     }
 
     override fun stop() {
@@ -152,11 +173,27 @@ class RnsUdpInterface(
             socket?.close()
         } catch (_: Exception) {
         }
+        sendThread?.interrupt()
+        sendThread = null
         thread = null
         socket = null
     }
 
+    /**
+     * Only queues the packet. Messages and calls are often sent from the main thread, where Android does not allow
+     * network access, so sending right here would silently fail.
+     */
     override fun send(raw: ByteArray) {
+        if (!running.get()) return
+        try {
+            // Waiting a moment slows down large transfers to what the network can take.
+            outgoing.offer(raw, MAX_QUEUE_WAIT_MS, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+    }
+
+    private fun sendNow(raw: ByteArray) {
         try {
             val addresses = LinkedHashSet<String>().apply {
                 add(forwardAddress)
