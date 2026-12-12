@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.6.9 (2026-12-11)
+- Release: new version number only, with no app changes since v0.6.8. v0.6.8 was not published on GitHub, so its entry below lists everything new since v0.6.2.
+
 ## v0.6.8 (2026-12-11)
 - Messages/reactions: iPhone tapbacks ("Loved", "Liked", iOS 18 emoji reactions, reactions to images, and removals) now appear as reactions on the right message instead of as separate texts, including in group chats. The ➕ button opens a full emoji picker.
 - Messages/groups: the first send to a group asks whether to send separately or as a group MMS. Fixed a relaunched new group thread losing its participants.
