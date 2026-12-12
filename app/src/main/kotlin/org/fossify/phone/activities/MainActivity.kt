@@ -555,6 +555,8 @@ class MainActivity : SimpleActivity() {
                 refreshMenuItems()
             }, 100L)
         }
+        // Without this, the next layout may be the one of the user's first tap, which would then be undone.
+        binding.mainTabsHolder.requestLayout()
 
         binding.mainDialpadButton.setOnClickListener {
             launchDialpad()
