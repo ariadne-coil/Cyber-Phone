@@ -31,5 +31,8 @@ and clear "Attach the APK to the GitHub release of that tag".
   fails the build if it is still missing from the packaged files.
 - `verifyLatestConcentus` fails any release build whose `concentus` is not the latest
   commit. Pass `-PallowOutdatedConcentus` to release with an older one.
+- The workflow runs `scripts/check-vulnerable-libraries.py`, which fails when a library in the
+  app has a known serious vulnerability. Update the library, or raise it in the `constraints`
+  block of `messages/build.gradle.kts` when another library brings it in.
 - The workflow then checks the finished APK and bundle: wallet engine, signing
   certificate, version, and that the tag matches the version.
