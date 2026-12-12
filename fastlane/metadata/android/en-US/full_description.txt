@@ -1,4 +1,19 @@
-Empower your calls, safeguard your data. Cyber Phone redefines the mobile app experience with unmatched privacy and efficiency. Free from ads and intrusive permissions, it's designed for seamless and secure everyday communication.
+Empower your calls, safeguard your data. Cyber Phone is a phone app and a text messaging app in one, without ads and without analytics.
+
+📞 CALLS:
+Dialpad, contacts, favorites, call history and the in-call screen. Make Cyber Phone your default phone app to use it for all your calls.
+
+💬 SMS AND MMS:
+Send and receive texts, photos and group messages, schedule messages, react with emojis, and find one-time codes in their own tab. Make Cyber Phone your default SMS app to use it for all your messages.
+
+🚫 SPAM PROTECTION:
+Block numbers and keywords. If you want, add a community database of reported numbers and an AI filter for texts. Both work on your phone, your messages are not uploaded.
+
+🔐 ENCRYPTED TEXTS AND MESH:
+Exchange keys with a contact to encrypt your texts. The optional mesh network sends messages and voice calls directly between nearby phones over Wi-Fi or Bluetooth, without a mobile network.
+
+₿ OPTIONAL BITCOIN WALLET:
+Connect to a Fedimint federation, or use your own on-chain and Lightning wallet. The keys are stored on your phone. Money in a federation is held by that federation, so choose one that you trust.
 
 📱 YOUR PRIVACY, OUR PRIORITY:  
 Welcome to the Cyber Phone App, where your digital privacy is paramount. Switch to a mobile experience that respects your data, ensuring your personal information remains secure and private.
@@ -17,11 +32,11 @@ The Cyber Phone App is designed for optimal resource usage, contributing to exte
 
 🛡️ NETWORK & PRIVACY DEFAULTS:
 Cyber Phone ships without analytics and without Google Play Services.
-Network-backed features are optional and disabled until you opt in:
-- Community spam reputation lookups
-- AI spam model downloads
-- Mesh networking transports
-- Wallet federation/rate refresh
+Features that use the network are optional:
+- Community spam database: downloaded after you agree
+- AI spam filter: the model is downloaded when you turn it on
+- Mesh network: off until you turn it on or use it
+- Wallet: goes online only when you open it
 
 Download the Cyber Phone App now and step into a mobile world where privacy seamlessly blends with functionality. Your journey towards a safer, personalized mobile experience starts here.
 

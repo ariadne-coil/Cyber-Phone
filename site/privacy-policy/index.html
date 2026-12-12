@@ -39,7 +39,7 @@
       <section class="legal-hero panel reveal">
         <p class="eyebrow">Effective date</p>
         <h1>Privacy Policy</h1>
-        <p class="lede">Effective March 4, 2026</p>
+        <p class="lede">Effective December 12, 2026</p>
         <p>
           This policy describes how Cyber Phone handles information when you use the app. Cyber
           Phone is designed to keep core communications data on the device unless you explicitly use
@@ -73,10 +73,11 @@
         <p>Cyber Phone can communicate over networks only when required by the feature you use.</p>
         <ul>
           <li>Standard calling and SMS/MMS use the Android telephony stack and your mobile carrier.</li>
-          <li>Mesh features can exchange data directly with nearby devices and, where enabled, route traffic through other participating devices.</li>
+          <li>Mesh features exchange messages, attachments, and call audio directly with nearby devices and, where enabled, through other participating devices. Messages and calls are encrypted for the person you contact. To be found, your device announces its mesh address to nearby devices while the mesh network is on.</li>
+          <li>During a mesh call, the microphone records your voice and the app sends it to the other person. This goes on when you leave the app, until the call ends, and a notification is shown the whole time. The app does not store the recording.</li>
           <li>Optional AI spam filtering can download model files used for local spam classification. After download, that model runs on your device rather than requiring every spam check to be sent to a remote service.</li>
-          <li>Optional YACB reputation features can download reputation data and, when you use reputation-sharing features, send YACB reputation requests or shared signals needed for those checks.</li>
-          <li>Wallet features can contact blockchain, Lightning, or federation infrastructure needed to complete user-requested payment operations.</li>
+          <li>Optional community spam reputation downloads a database of reported numbers after you agree to it, and updates it if you turn that on. Numbers are looked up on your device. Your calls, and the numbers you mark as spam or not spam, are not sent to anyone.</li>
+          <li>The wallet goes online only once you open it or make a payment with it. It then contacts the blockchain, Lightning, or federation servers it needs for your balance and payments, a public list of federations, and a price server to show amounts in dollars. If you never open the wallet, it contacts none of them.</li>
           <li>Opening external links from the app (for example project pages) sends you to the chosen external service.</li>
         </ul>
         <p>
@@ -94,6 +95,7 @@
           <li>microphone and camera permissions</li>
           <li>Bluetooth, nearby device, Wi-Fi, and location-related permissions for mesh discovery and connectivity</li>
           <li>notification permissions</li>
+          <li>biometric permission for the optional app lock. Android checks your fingerprint or face and only tells the app whether it matched.</li>
         </ul>
         <p>
           Permissions are used to provide the feature that depends on them. If you deny a permission,
