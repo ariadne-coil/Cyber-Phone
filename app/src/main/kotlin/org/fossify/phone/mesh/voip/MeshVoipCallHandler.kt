@@ -140,7 +140,8 @@ object MeshVoipCallHandler : MeshCallRouter.Listener {
         NotificationManagerCompat.from(context).notify(notificationId(session.sessionId), notification)
     }
 
-    private fun cancel(sessionId: ByteArray) {
+    /** Removes the incoming call notification. */
+    fun cancel(sessionId: ByteArray) {
         val context = appContext ?: return
         if (!canPostNotifications(context)) return
         NotificationManagerCompat.from(context).cancel(notificationId(sessionId))

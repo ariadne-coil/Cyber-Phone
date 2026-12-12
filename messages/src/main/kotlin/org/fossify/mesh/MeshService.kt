@@ -109,6 +109,7 @@ class MeshService : Service() {
             ACTION_CALL_AUDIO_START, ACTION_CALL_AUDIO_STOP -> {
                 if (isRunning) {
                     ensureForeground()
+                    updateNotification()
                     return START_STICKY
                 }
                 // Mesh isn't running, so there is no call to keep alive.
@@ -167,15 +168,23 @@ class MeshService : Service() {
 
     private fun buildNotification(): Notification {
         ensureNotificationChannel()
-        val statusText = buildStatusText()
+        val inCall = callAudioActive
+        val title = getString(if (inCall) R.string.mesh_call_active else R.string.mesh_service_title)
+        val statusText = if (inCall) getString(R.string.mesh_call_return) else buildStatusText()
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        val openIntent = Intent(this, ManageE2eKeysActivity::class.java)
+        val openIntent = if (inCall) {
+            // The call screen lives in the app module.
+            Intent().setClassName(packageName, "org.fossify.phone.mesh.voip.MeshVoipCallActivity")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        } else {
+            Intent(this, ManageE2eKeysActivity::class.java)
+        }
         val openPendingIntent = PendingIntent.getActivity(this, 0, openIntent, flags)
         val stopIntent = Intent(this, MeshService::class.java).setAction(ACTION_STOP)
         val stopPendingIntent = PendingIntent.getService(this, 1, stopIntent, flags)
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher_monochrome)
-            .setContentTitle(getString(R.string.mesh_service_title))
+            .setContentTitle(title)
             .setContentText(statusText)
             .setStyle(NotificationCompat.BigTextStyle().bigText(statusText))
             .setContentIntent(openPendingIntent)

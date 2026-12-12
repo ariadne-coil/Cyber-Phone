@@ -98,6 +98,8 @@ class MeshVoipCallActivity : SimpleActivity(), MeshCallRouter.Listener {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(binding.root)
+        // Not only while visible, the call goes on when the user leaves this screen or locks the phone.
+        MeshCallRouter.addListener(this)
 
         addLockScreenFlags()
         setupUiSkeleton()
@@ -147,22 +149,14 @@ class MeshVoipCallActivity : SimpleActivity(), MeshCallRouter.Listener {
         }
     }
 
-    override fun onStart() {
-        super.onStart()
-        MeshCallRouter.addListener(this)
-    }
-
     override fun onResume() {
         super.onResume()
         syncAudioButtonStateFromSystem()
     }
 
-    override fun onStop() {
-        MeshCallRouter.removeListener(this)
-        super.onStop()
-    }
-
     override fun onDestroy() {
+        MeshCallRouter.removeListener(this)
+        sessionId?.let { MeshVoipCallHandler.cancel(it) }
         stopRingtone()
         stopAudio()
         disableProximitySensor()
@@ -348,6 +342,7 @@ class MeshVoipCallActivity : SimpleActivity(), MeshCallRouter.Listener {
         ensureMicrophonePermission {
             val id = sessionId ?: return@ensureMicrophonePermission
             stopRingtone()
+            MeshVoipCallHandler.cancel(id)
             MeshCallRouter.sendAccept(id)
             // Accept is small and can still be lost. Send it a few times to improve call setup reliability.
             inviteRetryHandler.postDelayed(200L) {
