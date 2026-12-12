@@ -60,22 +60,27 @@ class ScheduledMessageReceiver : BroadcastReceiver() {
         }
         val attachments = message.attachment?.attachments ?: emptyList()
 
-        try {
-            Handler(Looper.getMainLooper()).post {
+        Handler(Looper.getMainLooper()).post {
+            // Keep the scheduled message when sending fails, so that the user can still see and send it.
+            try {
                 context.sendMessageCompat(message.body, addresses, message.subscriptionId, attachments)
+            } catch (e: Exception) {
+                context.showErrorToast(e)
+                return@post
+            } catch (e: Error) {
+                context.showErrorToast(
+                    e.localizedMessage ?: context.getString(org.fossify.commons.R.string.unknown_error_occurred)
+                )
+                return@post
             }
 
-            // delete temporary conversation and message as it's already persisted to the telephony db now
-            context.deleteScheduledMessage(messageId)
-            context.conversationsDB.deleteThreadId(messageId)
-            refreshMessages()
-            refreshConversations()
-        } catch (e: Exception) {
-            context.showErrorToast(e)
-        } catch (e: Error) {
-            context.showErrorToast(
-                e.localizedMessage ?: context.getString(org.fossify.commons.R.string.unknown_error_occurred)
-            )
+            ensureBackgroundThread {
+                // delete temporary conversation and message as it's already persisted to the telephony db now
+                context.deleteScheduledMessage(messageId)
+                context.conversationsDB.deleteThreadId(messageId)
+                refreshMessages()
+                refreshConversations()
+            }
         }
     }
 }

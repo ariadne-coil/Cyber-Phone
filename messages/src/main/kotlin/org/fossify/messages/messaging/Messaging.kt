@@ -39,7 +39,11 @@ fun Context.isLongMmsMessage(text: String, settings: Settings = getSendMessageSe
     return numPages > settings.sendLongAsMmsAfter && settings.sendLongAsMms
 }
 
-/** Sends the message using the in-app SmsManager API wrappers if it's an SMS or using android-smsmms for MMS. */
+/**
+ * Sends the message using the in-app SmsManager API wrappers if it's an SMS or using android-smsmms for MMS.
+ *
+ * @throws IllegalStateException when the conversation is encrypted, but there is no key
+ */
 @Suppress("DEPRECATION")
 fun Context.sendMessageCompat(
     text: String,
@@ -59,6 +63,9 @@ fun Context.sendMessageCompat(
     }
     val threadId = getThreadId(cleanAddresses.toSet())
     val canEncrypt = cleanAddresses.none { LxmfAddress.isMeshAddress(it) }
+    if (canEncrypt && E2eManager.isMissingKeyFor(this, threadId, text)) {
+        throw IllegalStateException(getString(R.string.e2e_not_sent_unencrypted))
+    }
     val encryptedText = if (canEncrypt) E2eManager.encryptOutgoing(this, threadId, text) else null
     val outgoingText = encryptedText ?: text
     val settings = getSendMessageSettings()

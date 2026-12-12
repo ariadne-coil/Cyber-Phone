@@ -35,6 +35,7 @@ object E2eManager {
     private const val AES_KEY_BYTES = 32
     private const val GCM_TAG_BITS = 128
     private const val NONCE_BYTES = 12
+    private val AES_KEY_CONTEXT = "cyberphone-e2e-message".toByteArray(Charsets.UTF_8)
     private const val CONTACT_KEY_MIME = "vnd.android.cursor.item/vnd.cyberphone.e2e_key"
     private const val CONTACT_KEY_LABEL = "Cyber Phone E2E Key"
 
@@ -150,7 +151,7 @@ object E2eManager {
         }
 
         val secret = getSharedSecret(context, threadId) ?: return null
-        val key = deriveAesKey(secret, threadId)
+        val key = deriveAesKey(secret)
         val nonce = ByteArray(NONCE_BYTES).also { SecureRandom().nextBytes(it) }
         val cipher = Cipher.getInstance(CIPHER_TRANSFORM)
         cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(GCM_TAG_BITS, nonce))
@@ -159,6 +160,14 @@ object E2eManager {
         nonce.copyInto(combined, 0, 0, nonce.size)
         ciphertext.copyInto(combined, nonce.size, 0, ciphertext.size)
         return E2E_ENCRYPTED_MESSAGE_PREFIX + encodeBase64(combined)
+    }
+
+    /** True when the user expects encryption, but there is no key. Sending the plain text would be a silent leak. */
+    fun isMissingKeyFor(context: Context, threadId: Long, text: String): Boolean {
+        return isThreadEncrypted(context, threadId) &&
+            !hasSharedSecret(context, threadId) &&
+            !isKeyExchangeMessage(text) &&
+            !MeshDiscoveryManager.isMeshAddressMessage(text)
     }
 
     data class DisplayResult(
@@ -211,14 +220,19 @@ object E2eManager {
 
         val nonce = payload.copyOfRange(0, NONCE_BYTES)
         val ciphertext = payload.copyOfRange(NONCE_BYTES, payload.size)
+        val plain = decrypt(deriveAesKey(secret), nonce, ciphertext)
+            ?: decrypt(deriveLegacyAesKey(secret, threadId), nonce, ciphertext)
+            ?: return DisplayResult(context.getString(R.string.e2e_decrypt_failed), false)
+        return DisplayResult(String(plain, Charsets.UTF_8), true)
+    }
+
+    private fun decrypt(key: ByteArray, nonce: ByteArray, ciphertext: ByteArray): ByteArray? {
         return try {
             val cipher = Cipher.getInstance(CIPHER_TRANSFORM)
-            val key = deriveAesKey(secret, threadId)
             cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(GCM_TAG_BITS, nonce))
-            val plain = cipher.doFinal(ciphertext)
-            DisplayResult(String(plain, Charsets.UTF_8), true)
+            cipher.doFinal(ciphertext)
         } catch (_: Exception) {
-            DisplayResult(context.getString(R.string.e2e_decrypt_failed), false)
+            null
         }
     }
 
@@ -576,7 +590,15 @@ object E2eManager {
         return agreement.generateSecret()
     }
 
-    private fun deriveAesKey(secret: ByteArray, threadId: Long): ByteArray {
+    private fun deriveAesKey(secret: ByteArray): ByteArray {
+        return RnsHkdf.derive(AES_KEY_BYTES, secret, context = AES_KEY_CONTEXT)
+    }
+
+    /**
+     * Versions up to 0.7.0 mixed in the thread id. Each phone numbers its threads itself, so the other phone could not
+     * read these messages. Only used to show the old messages on the phone that sent them.
+     */
+    private fun deriveLegacyAesKey(secret: ByteArray, threadId: Long): ByteArray {
         val context = threadId.toString().toByteArray(Charsets.UTF_8)
         return RnsHkdf.derive(AES_KEY_BYTES, secret, context = context)
     }

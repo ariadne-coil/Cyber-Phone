@@ -617,7 +617,12 @@ class ThreadActivity : SimpleActivity() {
             targetAttachment = targetAttachment,
             isRemoval = isRemoval
         )
-        sendMessageCompat(reactionMessage, addresses, subscriptionId, emptyList())
+        try {
+            sendMessageCompat(reactionMessage, addresses, subscriptionId, emptyList())
+        } catch (e: IllegalStateException) {
+            showErrorToast(e)
+            return
+        }
         ensureBackgroundThread {
             ReactionHelper.applyTapback(
                 context = this,
