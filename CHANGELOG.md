@@ -1,7 +1,8 @@
 # Changelog
 
 ## v0.6.9 (2026-12-11)
-- Release: new version number only, with no app changes since v0.6.8. v0.6.8 was not published on GitHub, so its entry below lists everything new since v0.6.2.
+- Mesh calls: updated the Concentus audio library to its latest version. It fixes silent playback of audio received at a higher sample rate than the one it is played at. Call audio at the two existing quality settings is unchanged.
+- Release: v0.6.8 was not published on GitHub, so its entry below lists everything else new since v0.6.2.
 
 ## v0.6.8 (2026-12-11)
 - Messages/reactions: iPhone tapbacks ("Loved", "Liked", iOS 18 emoji reactions, reactions to images, and removals) now appear as reactions on the right message instead of as separate texts, including in group chats. The ➕ button opens a full emoji picker.
