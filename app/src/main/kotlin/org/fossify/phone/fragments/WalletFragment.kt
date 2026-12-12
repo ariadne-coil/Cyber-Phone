@@ -112,6 +112,7 @@ class WalletFragment(context: Context, attributeSet: AttributeSet) :
     private var lastFedimintStartAttemptMs: Long = 0L
 
     private var activeSendDestination: EditText? = null
+    private var isTabSelected = false
 
     private val maxBackupPayloadBytes = 16L * 1024L * 1024L
 
@@ -306,9 +307,20 @@ class WalletFragment(context: Context, attributeSet: AttributeSet) :
             launchWalletBackupRestore()
         }
 
-        // Render cached data immediately, then refresh in the background.
-        loadDirectoryFromCacheAndRender()
-        refreshAll(force = false)
+    }
+
+    /**
+     * The tab bar also creates the tabs next to the visible one. So the wallet does nothing, and contacts no server,
+     * until its own tab is the visible one.
+     */
+    fun setTabSelected(isSelected: Boolean) {
+        if (isSelected == isTabSelected) return
+        isTabSelected = isSelected
+        if (isSelected) {
+            // Render cached data immediately, then refresh in the background.
+            loadDirectoryFromCacheAndRender()
+            refreshAll(force = false)
+        }
     }
 
     override fun setupColors(textColor: Int, primaryColor: Int, properPrimaryColor: Int) {
@@ -411,6 +423,10 @@ class WalletFragment(context: Context, attributeSet: AttributeSet) :
     }
 
     override fun refreshItems(invalidate: Boolean, callback: (() -> Unit)?) {
+        if (!isTabSelected) {
+            callback?.invoke()
+            return
+        }
         refreshAll(force = invalidate) {
             callback?.invoke()
         }

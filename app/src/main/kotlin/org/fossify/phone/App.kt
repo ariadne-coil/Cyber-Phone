@@ -8,10 +8,6 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.ContactsContract
 import android.util.Log
-import androidx.work.Constraints
-import androidx.work.ExistingPeriodicWorkPolicy
-import androidx.work.NetworkType
-import androidx.work.PeriodicWorkRequest
 import androidx.work.WorkManager
 import org.fossify.commons.FossifyApp
 import org.fossify.commons.extensions.baseConfig
@@ -26,9 +22,6 @@ import org.fossify.messages.helpers.MessagingCache
 import org.fossify.phone.blocking.YacbSiaManager
 import org.fossify.phone.helpers.CustomizationUiPatcher
 import org.fossify.phone.mesh.voip.MeshVoipCallHandler
-import org.fossify.phone.wallet.WalletDirectoryUpdateWorker
-import org.fossify.phone.wallet.WalletExchangeRateUpdateWorker
-import java.util.concurrent.TimeUnit
 
 class App : FossifyApp() {
     override val isAppLockFeatureAvailable = true
@@ -52,7 +45,7 @@ class App : FossifyApp() {
         }
         MeshVoipCallHandler.init(this)
         registerCustomizationPatcher()
-        scheduleWalletDirectoryUpdates()
+        cancelOldWalletJobs()
         ensureBackgroundThread {
             rescheduleAllScheduledMessages()
         }
@@ -73,53 +66,20 @@ class App : FossifyApp() {
     private fun configureWalletNativeLoading() {
         // ldk-node-android uses JNA internally. On some Android builds, JNA fails to find/load its
         // native dispatch library unless we provide an explicit native library directory hint.
-        try {
-            val nativeDir = applicationInfo.nativeLibraryDir?.trim().orEmpty()
-            if (nativeDir.isNotBlank()) {
-                System.setProperty("jna.boot.library.path", nativeDir)
-                System.setProperty("jna.library.path", nativeDir)
-            }
-
-            // Preload the native libs so failures appear early in logcat (and not as a vague
-            // NoClassDefFoundError on first wallet use).
-            runCatching { System.loadLibrary("jnidispatch") }.onFailure {
-                Log.d("App", "Could not preload libjnidispatch", it)
-            }
-            runCatching { System.loadLibrary("ldk_node") }.onFailure {
-                Log.d("App", "Could not preload libldk_node", it)
-            }
-        } catch (_: Throwable) {
+        // This only sets the hint: nothing of the wallet is loaded until the user opens it.
+        val nativeDir = applicationInfo.nativeLibraryDir?.trim().orEmpty()
+        if (nativeDir.isNotBlank()) {
+            System.setProperty("jna.boot.library.path", nativeDir)
+            System.setProperty("jna.library.path", nativeDir)
         }
     }
 
-    private fun scheduleWalletDirectoryUpdates() {
-        val constraints = Constraints.Builder()
-            .setRequiredNetworkType(NetworkType.CONNECTED)
-            .setRequiresBatteryNotLow(true)
-            .build()
-
-        val request = PeriodicWorkRequest.Builder(
-            WalletDirectoryUpdateWorker::class.java,
-            1,
-            TimeUnit.DAYS
-        )
-            .setConstraints(constraints)
-            .build()
-
-        WorkManager.getInstance(this)
-            .enqueueUniquePeriodicWork("wallet_directory_update", ExistingPeriodicWorkPolicy.UPDATE, request)
-
-        // Keep the exchange rate reasonably fresh for fiat thresholds and UX.
-        val rateRequest = PeriodicWorkRequest.Builder(
-            WalletExchangeRateUpdateWorker::class.java,
-            1,
-            TimeUnit.HOURS
-        )
-            .setConstraints(constraints)
-            .build()
-
-        WorkManager.getInstance(this)
-            .enqueueUniquePeriodicWork("wallet_exchange_rate_update", ExistingPeriodicWorkPolicy.UPDATE, rateRequest)
+    /** Versions up to 0.7.0 contacted wallet servers in the background, even if the wallet was never used. */
+    private fun cancelOldWalletJobs() {
+        WorkManager.getInstance(this).apply {
+            cancelUniqueWork("wallet_directory_update")
+            cancelUniqueWork("wallet_exchange_rate_update")
+        }
     }
 
     private fun registerCustomizationPatcher() {

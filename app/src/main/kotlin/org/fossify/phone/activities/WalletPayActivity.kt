@@ -131,6 +131,10 @@ class WalletPayActivity : SimpleActivity() {
 
         binding.walletPayButton.setOnClickListener { startPayment() }
 
+        ExchangeRateManager.refreshIfStale(this) {
+            runOnUiThread { renderRateLine() }
+        }
+
         // Load federations and render current selection.
         ensureBackgroundThread {
             allFederations = FederationDirectoryManager.getFederations(this)

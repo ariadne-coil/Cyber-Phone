@@ -74,6 +74,9 @@ class WalletSendTokenActivity : SimpleActivity() {
                 renderRateLine()
             }
         }
+        ExchangeRateManager.refreshIfStale(this) {
+            runOnUiThread { renderRateLine() }
+        }
     }
 
     private fun setupToolbar() {

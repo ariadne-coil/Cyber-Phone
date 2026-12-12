@@ -685,7 +685,10 @@ class MainActivity : SimpleActivity() {
         getFavoritesFragment()?.refreshItems()
         getRecentsFragment()?.refreshItems()
         getMessagesFragment()?.refreshItems()
-        getWalletFragment()?.refreshItems()
+        getWalletFragment()?.apply {
+            setTabSelected(getVisibleTabs().getOrNull(binding.viewPager.currentItem) == TAB_WALLET)
+            refreshItems()
+        }
     }
 
     private fun getAllFragments(): ArrayList<MyViewPagerFragment<*>?> {
@@ -738,6 +741,7 @@ class MainActivity : SimpleActivity() {
         if (isMessagesTab) {
             binding.mainMenu.closeSearch()
         }
+        getWalletFragment()?.setTabSelected(tabType == TAB_WALLET)
     }
 
     private fun updateMainHolderBehavior(isMessagesTab: Boolean) {

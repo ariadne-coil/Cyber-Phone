@@ -14,6 +14,9 @@ object ExchangeRateManager {
     private const val PRICE_URL = "https://mempool.space/api/v1/prices"
     private const val STALE_AFTER_MS = 30L * 60L * 1000L
 
+    // Payment limits and confirmations depend on the rate, so an old one is worse than none.
+    private const val USABLE_FOR_MS = 24L * 60L * 60L * 1000L
+
     private val client by lazy {
         OkHttpClient.Builder()
             .callTimeout(20, TimeUnit.SECONDS)
@@ -25,7 +28,8 @@ object ExchangeRateManager {
 
     fun getCachedUsdRate(context: Context): Double? {
         val rate = context.config.walletBtcUsdRate
-        return if (rate > 0.0) rate else null
+        val age = System.currentTimeMillis() - context.config.walletBtcUsdRateLastSyncMs
+        return rate.takeIf { it > 0.0 && age <= USABLE_FOR_MS }
     }
 
     fun refreshIfStale(
