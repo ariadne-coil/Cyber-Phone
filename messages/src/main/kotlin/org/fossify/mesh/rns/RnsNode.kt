@@ -368,6 +368,11 @@ object RnsNode {
 
     private fun retryPendingLinks() {
         if (!isRunning()) return
+        try {
+            linkResourceManager.retryStalledTransfers()
+        } catch (_: Exception) {
+            // An exception here would stop the scheduler for good.
+        }
         val now = System.currentTimeMillis()
         val staleLinkIds = ArrayList<String>()
 

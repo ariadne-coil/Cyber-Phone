@@ -3,9 +3,11 @@ package org.fossify.mesh.rns
 import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
 import org.msgpack.core.MessagePack
 import org.msgpack.value.Value
+import java.io.ByteArrayOutputStream
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.floor
+import kotlin.math.max
 import kotlin.math.min
 
 class RnsLinkResourceManager(
@@ -16,7 +18,23 @@ class RnsLinkResourceManager(
         private const val RANDOM_HASH_SIZE = 4
         private const val MAP_HASH_LEN = 4
         private const val ADV_OVERHEAD = 134
+
+        // Parts are requested in batches: the next batch only once the previous one is complete.
         private const val REQUEST_WINDOW = 32
+        private const val REQUEST_WINDOW_MIN = 4
+
+        // A batch without any progress for this long is requested again, after twice the time on each attempt.
+        // Fast connections use a shorter delay, based on the longest wait for a part so far.
+        private const val RETRY_DELAY_MS = 3_000L
+        private const val RETRY_DELAY_MIN_MS = 500L
+        private const val RETRY_DELAY_WAIT_FACTOR = 4L
+        private const val RETRY_DELAY_MAX_MS = 30_000L
+        private const val MAX_RETRIES = 8
+        private const val MAX_ADVERTISEMENT_RETRIES = 4
+
+        // Well above what a resource of MAX_EFFICIENT_SIZE needs. The count comes from the other device.
+        private const val MAX_PARTS = 16_384
+        private const val MAX_SEGMENTS = 1_024
         private const val MAX_EFFICIENT_SIZE = (1024 * 1024) - 1
         private const val STATE_TRIM_INTERVAL_MS = 30_000L
         private const val OUTGOING_TTL_MS = 10 * 60_000L
@@ -43,7 +61,6 @@ class RnsLinkResourceManager(
     }
 
     private data class OutgoingResource(
-        val createdAt: Long = System.currentTimeMillis(),
         val link: RnsLink,
         val linkId: String,
         val hash: ByteArray,
@@ -62,11 +79,19 @@ class RnsLinkResourceManager(
         val mapHashes: List<ByteArray>,
         val parts: List<ByteArray>,
         val transferSize: Int,
-        val totalSize: Int
-    )
+        val totalSize: Int,
+        val send: (Int, Int, ByteArray) -> Unit
+    ) {
+        @Volatile
+        var lastActivityAt: Long = System.currentTimeMillis()
 
-    private data class IncomingResource(
-        val createdAt: Long = System.currentTimeMillis(),
+        @Volatile
+        var wasRequested: Boolean = false
+        var advertisementRetries: Int = 0
+    }
+
+    /** Its mutable state is only used while holding its lock, because parts can arrive on several interfaces at once. */
+    private class IncomingResource(
         val link: RnsLink,
         val hash: ByteArray,
         val randomHash: ByteArray,
@@ -87,8 +112,44 @@ class RnsLinkResourceManager(
     ) {
         val parts: Array<ByteArray?> = arrayOfNulls(totalParts)
         val hashmap: Array<ByteArray?> = arrayOfNulls(totalParts)
-        var receivedCount: Int = 0
         var awaitingHashmap: Boolean = false
+
+        /** Number of parts received without a gap, counted from the first one. */
+        var completeCount: Int = 0
+
+        /** End of the batch that has been requested, and the last part that was missing in it. */
+        var requestedEnd: Int = 0
+        var lastRequestedPart: Int = -1
+        var window: Int = REQUEST_WINDOW
+        var retries: Int = 0
+        var isFinished: Boolean = false
+        var send: ((Int, Int, ByteArray) -> Unit)? = null
+
+        @Volatile
+        var lastActivityAt: Long = System.currentTimeMillis()
+
+        private var longestWaitMs: Long = -1L
+
+        fun markActivity() {
+            val now = System.currentTimeMillis()
+            if (retries == 0) longestWaitMs = max(longestWaitMs, now - lastActivityAt)
+            lastActivityAt = now
+            retries = 0
+        }
+
+        /** Parts arrive in order, so once the last one is here, the others are either here too or lost. */
+        fun isBatchDone(): Boolean {
+            return completeCount >= requestedEnd || lastRequestedPart < 0 || parts[lastRequestedPart] != null
+        }
+
+        fun retryDelay(): Long {
+            val delay = if (longestWaitMs < 0L) {
+                RETRY_DELAY_MS
+            } else {
+                (longestWaitMs * RETRY_DELAY_WAIT_FACTOR).coerceIn(RETRY_DELAY_MIN_MS, RETRY_DELAY_MS)
+            }
+            return min(delay shl retries, RETRY_DELAY_MAX_MS)
+        }
     }
 
     private val rng = SecureRandom()
@@ -127,7 +188,8 @@ class RnsLinkResourceManager(
             totalSize = resourceData.size,
             requestId = requestId,
             isRequest = isRequest,
-            isResponse = isResponse
+            isResponse = isResponse,
+            send = send
         ) ?: return false
         outgoing[RnsHex.encode(outgoingResource.hash)] = outgoingResource
         maybeTrim()
@@ -139,8 +201,8 @@ class RnsLinkResourceManager(
     fun handleAdvertisement(payload: ByteArray, link: RnsLink, send: (Int, Int, ByteArray) -> Unit) {
         maybeTrim()
         val adv = parseAdvertisement(payload) ?: return
+        if (adv.totalParts !in 1..MAX_PARTS || adv.totalSegments !in 1..MAX_SEGMENTS) return
         val key = RnsHex.encode(adv.hash)
-        if (incoming.containsKey(key)) return
         val incomingResource = IncomingResource(
             link = link,
             hash = adv.hash,
@@ -160,10 +222,12 @@ class RnsLinkResourceManager(
             hasMetadata = adv.hasMetadata,
             hashmapMaxLen = hashmapMaxLen(link)
         )
-        incoming[key] = incomingResource
+        if (incoming.putIfAbsent(key, incomingResource) != null) return
         maybeTrim()
-        applyHashmapSegment(incomingResource, 0, adv.hashmapSegment)
-        requestMissingParts(incomingResource, link, send)
+        synchronized(incomingResource) {
+            applyHashmapSegment(incomingResource, 0, adv.hashmapSegment)
+            requestNextParts(incomingResource, send)
+        }
     }
 
     fun handleRequest(payload: ByteArray, link: RnsLink, send: (Int, Int, ByteArray) -> Unit) {
@@ -171,6 +235,8 @@ class RnsLinkResourceManager(
         val request = parseRequest(payload) ?: return
         val key = RnsHex.encode(request.hash)
         val resource = outgoing[key] ?: return
+        resource.wasRequested = true
+        markActivity(resource)
         val mapHashList = resource.mapHashes
         request.requestedHashes.forEach { requested ->
             val index = mapHashList.indexOfFirst { it.contentEquals(requested) }
@@ -193,26 +259,41 @@ class RnsLinkResourceManager(
 
     fun handlePart(payload: ByteArray, link: RnsLink, send: (Int, Int, ByteArray) -> Unit) {
         maybeTrim()
-        val part = payload
-        val hash = findIncomingByPart(part) ?: return
-        val resource = incoming[hash] ?: return
-        val randomHash = resource.randomHash
-        val partHash = mapHash(randomHash, part)
-        val index = resource.hashmap.indexOfFirst { it?.contentEquals(partHash) == true }
-        if (index < 0) return
-        if (resource.parts[index] == null) {
-            resource.parts[index] = part
-            resource.receivedCount++
-        }
-        if (resource.receivedCount >= resource.totalParts) {
-            val assembled = assemble(resource, link) ?: return
-            sendProof(resource.hash, assembled.proof, link, send)
-            incoming.remove(hash)
-            maybeTrim()
-            handleCompletedResource(resource, assembled.data, link)
+        for ((key, resource) in incoming.entries) {
+            if (!resource.link.linkId.contentEquals(link.linkId)) continue
+            val partHash = mapHash(resource.randomHash, payload)
+            val assembled = synchronized(resource) {
+                val index = resource.hashmap.indices.firstOrNull {
+                    resource.parts[it] == null && resource.hashmap[it]?.contentEquals(partHash) == true
+                }
+                if (index == null || resource.isFinished) {
+                    null
+                } else {
+                    resource.parts[index] = payload
+                    resource.markActivity()
+                    while (resource.completeCount < resource.totalParts && resource.parts[resource.completeCount] != null) {
+                        resource.completeCount++
+                    }
+                    if (resource.completeCount < resource.totalParts) {
+                        if (resource.isBatchDone()) {
+                            if (resource.completeCount >= resource.requestedEnd) {
+                                resource.window = min(resource.window + 1, REQUEST_WINDOW)
+                            }
+                            requestNextParts(resource, send)
+                        }
+                        return
+                    }
+                    // Damaged data cannot be repaired, so the resource is dropped either way.
+                    resource.isFinished = true
+                    incoming.remove(key)
+                    assemble(resource, link) ?: return
+                }
+            } ?: continue
+            val sendProof = { send(RnsPacket.PROOF, RnsPacket.RESOURCE_PRF, resource.hash + assembled.proof) }
+            sendProof()
+            handleCompletedResource(resource, assembled.data, link, sendProof)
             return
         }
-        requestMissingParts(resource, link, send)
     }
 
     fun handleHmu(payload: ByteArray, link: RnsLink, send: (Int, Int, ByteArray) -> Unit) {
@@ -234,9 +315,58 @@ class RnsLinkResourceManager(
             hashmapValue.isBinaryValue -> hashmapValue.asBinaryValue().asByteArray()
             else -> return
         }
-        applyHashmapSegment(resource, segment, hashmapBytes)
-        resource.awaitingHashmap = false
-        requestMissingParts(resource, link, send)
+        synchronized(resource) {
+            if (segment < 0 || resource.isFinished || !resource.awaitingHashmap) return
+            applyHashmapSegment(resource, segment, hashmapBytes)
+            resource.awaitingHashmap = false
+            resource.markActivity()
+            if (resource.isBatchDone()) {
+                requestNextParts(resource, send)
+            }
+        }
+    }
+
+    /** Asks again for what got lost. Call this regularly, every second or so. */
+    fun retryStalledTransfers(now: Long = System.currentTimeMillis()) {
+        incoming.forEach { (key, resource) ->
+            synchronized(resource) {
+                if (resource.isFinished || now - resource.lastActivityAt < resource.retryDelay()) return@forEach
+                if (resource.retries >= MAX_RETRIES) {
+                    resource.isFinished = true
+                    incoming.remove(key)
+                    return@forEach
+                }
+                resource.retries++
+                resource.lastActivityAt = now
+                resource.window = max(resource.window / 2, REQUEST_WINDOW_MIN)
+                resource.awaitingHashmap = false
+                resource.send?.let { requestNextParts(resource, it) }
+            }
+        }
+        outgoing.values.forEach { resource ->
+            // Once the receiver has answered, it is the one that asks again.
+            if (resource.wasRequested || resource.advertisementRetries >= MAX_ADVERTISEMENT_RETRIES) return@forEach
+            if (now - resource.lastActivityAt < RETRY_DELAY_MS shl resource.advertisementRetries) return@forEach
+            resource.advertisementRetries++
+            resource.lastActivityAt = now
+            resource.send(RnsPacket.DATA, RnsPacket.RESOURCE_ADV, buildAdvertisementPayload(resource, resource.link, segment = 0))
+        }
+        incomingSegments.values.forEach { assembly ->
+            // The sender starts the next segment when it gets the proof of the previous one, so that one may be lost.
+            if (assembly.proofRetries >= MAX_RETRIES || now - assembly.lastActivityAt < RETRY_DELAY_MS shl assembly.proofRetries) return@forEach
+            if (incoming.values.any { it.originalHash.contentEquals(assembly.originalHash) }) return@forEach
+            assembly.proofRetries++
+            assembly.lastActivityAt = now
+            assembly.sendLastProof?.invoke()
+        }
+    }
+
+    private fun markActivity(resource: OutgoingResource) {
+        val now = System.currentTimeMillis()
+        resource.lastActivityAt = now
+        if (resource.split) {
+            segmentQueues[RnsHex.encode(resource.originalHash)]?.lastActivityAt = now
+        }
     }
 
     fun handleProof(payload: ByteArray, link: RnsLink, send: (Int, Int, ByteArray) -> Unit) {
@@ -262,7 +392,8 @@ class RnsLinkResourceManager(
                         totalSize = queue.totalSize,
                         requestId = queue.requestId,
                         isRequest = queue.isRequest,
-                        isResponse = queue.isResponse
+                        isResponse = queue.isResponse,
+                        send = send
                     ) ?: return
                     outgoing[RnsHex.encode(next.hash)] = next
                     maybeTrim()
@@ -313,19 +444,27 @@ class RnsLinkResourceManager(
         val requestId: ByteArray?,
         val isRequest: Boolean,
         val isResponse: Boolean,
-        val createdAt: Long = System.currentTimeMillis(),
         var nextIndex: Int
-    )
+    ) {
+        @Volatile
+        var lastActivityAt: Long = System.currentTimeMillis()
+    }
 
     private data class SegmentAssembly(
         val originalHash: ByteArray,
         val totalSegments: Int,
         val totalSize: Int,
         val meta: ResourceMeta,
-        val createdAt: Long = System.currentTimeMillis(),
         val segments: Array<ByteArray?> = arrayOfNulls(totalSegments),
         var receivedCount: Int = 0
-    )
+    ) {
+        @Volatile
+        var lastActivityAt: Long = System.currentTimeMillis()
+
+        @Volatile
+        var sendLastProof: (() -> Unit)? = null
+        var proofRetries: Int = 0
+    }
 
     private fun maybeTrim(now: Long = System.currentTimeMillis()) {
         val overLimit = outgoing.size > OUTGOING_LIMIT ||
@@ -340,7 +479,7 @@ class RnsLinkResourceManager(
             val iterator = outgoing.entries.iterator()
             while (iterator.hasNext()) {
                 val entry = iterator.next()
-                if (now - entry.value.createdAt > OUTGOING_TTL_MS) {
+                if (now - entry.value.lastActivityAt > OUTGOING_TTL_MS) {
                     iterator.remove()
                 }
             }
@@ -349,7 +488,7 @@ class RnsLinkResourceManager(
             val iterator = incoming.entries.iterator()
             while (iterator.hasNext()) {
                 val entry = iterator.next()
-                if (now - entry.value.createdAt > INCOMING_TTL_MS) {
+                if (now - entry.value.lastActivityAt > INCOMING_TTL_MS) {
                     iterator.remove()
                 }
             }
@@ -358,7 +497,7 @@ class RnsLinkResourceManager(
             val iterator = segmentQueues.entries.iterator()
             while (iterator.hasNext()) {
                 val entry = iterator.next()
-                if (now - entry.value.createdAt > SEGMENT_QUEUE_TTL_MS) {
+                if (now - entry.value.lastActivityAt > SEGMENT_QUEUE_TTL_MS) {
                     iterator.remove()
                 }
             }
@@ -367,33 +506,26 @@ class RnsLinkResourceManager(
             val iterator = incomingSegments.entries.iterator()
             while (iterator.hasNext()) {
                 val entry = iterator.next()
-                if (now - entry.value.createdAt > SEGMENT_ASSEMBLY_TTL_MS) {
+                if (now - entry.value.lastActivityAt > SEGMENT_ASSEMBLY_TTL_MS) {
                     iterator.remove()
                 }
             }
         }
 
         // Hard bounds: drop oldest entries if still over limit.
-        if (outgoing.size > OUTGOING_LIMIT) {
-            outgoing.entries.sortedBy { it.value.createdAt }
-                .take(outgoing.size - OUTGOING_LIMIT)
-                .forEach { outgoing.remove(it.key) }
-        }
-        if (incoming.size > INCOMING_LIMIT) {
-            incoming.entries.sortedBy { it.value.createdAt }
-                .take(incoming.size - INCOMING_LIMIT)
-                .forEach { incoming.remove(it.key) }
-        }
-        if (segmentQueues.size > SEGMENT_QUEUE_LIMIT) {
-            segmentQueues.entries.sortedBy { it.value.createdAt }
-                .take(segmentQueues.size - SEGMENT_QUEUE_LIMIT)
-                .forEach { segmentQueues.remove(it.key) }
-        }
-        if (incomingSegments.size > INCOMING_SEGMENT_LIMIT) {
-            incomingSegments.entries.sortedBy { it.value.createdAt }
-                .take(incomingSegments.size - INCOMING_SEGMENT_LIMIT)
-                .forEach { incomingSegments.remove(it.key) }
-        }
+        dropOldest(outgoing, OUTGOING_LIMIT) { it.lastActivityAt }
+        dropOldest(incoming, INCOMING_LIMIT) { it.lastActivityAt }
+        dropOldest(segmentQueues, SEGMENT_QUEUE_LIMIT) { it.lastActivityAt }
+        dropOldest(incomingSegments, INCOMING_SEGMENT_LIMIT) { it.lastActivityAt }
+    }
+
+    private fun <T : Any> dropOldest(items: ConcurrentHashMap<String, T>, limit: Int, lastActivityAt: (T) -> Long) {
+        if (items.size <= limit) return
+        // Read each time once: sorting fails when they change in between.
+        items.entries.map { it.key to lastActivityAt(it.value) }
+            .sortedBy { it.second }
+            .take(items.size - limit)
+            .forEach { items.remove(it.first) }
     }
 
     private fun addRandomPrefix(data: ByteArray): RandomizedData {
@@ -530,27 +662,28 @@ class RnsLinkResourceManager(
         }
     }
 
-    private fun requestMissingParts(resource: IncomingResource, link: RnsLink, send: (Int, Int, ByteArray) -> Unit) {
+    /** Requests the next batch, plus the next piece of the hashmap once the batch reaches the end of the known one. */
+    private fun requestNextParts(resource: IncomingResource, send: (Int, Int, ByteArray) -> Unit) {
+        resource.send = send
         if (resource.awaitingHashmap) return
-        val maxLen = resource.hashmapMaxLen
-        val knownHashes = resource.hashmap.filterNotNull()
+        val end = min(resource.completeCount + resource.window, resource.totalParts)
         val missingHashes = ArrayList<ByteArray>()
-        for (hash in knownHashes) {
-            val idx = resource.hashmap.indexOfFirst { it?.contentEquals(hash) == true }
-            if (idx >= 0 && resource.parts[idx] == null) {
-                missingHashes.add(hash)
-            }
-            if (missingHashes.size >= REQUEST_WINDOW) break
+        var index = resource.completeCount
+        while (index < end) {
+            val hash = resource.hashmap[index] ?: break
+            if (resource.parts[index] == null) missingHashes.add(hash)
+            index++
         }
+        resource.requestedEnd = index
+        resource.lastRequestedPart = (resource.completeCount until index).lastOrNull { resource.parts[it] == null } ?: -1
 
-        val needsMoreHashmap = resource.hashmap.any { it == null }
+        val needsMoreHashmap = index < end
         val lastMapHash = if (needsMoreHashmap) {
-            val lastIndex = min(maxLen - 1, knownHashes.size - 1)
-            if (lastIndex >= 0) knownHashes[lastIndex] else null
+            resource.hashmap.getOrNull(resource.hashmap.indexOfFirst { it == null } - 1)
         } else {
             null
         }
-        if (needsMoreHashmap) resource.awaitingHashmap = true
+        resource.awaitingHashmap = needsMoreHashmap
         val requestPayload = buildRequestPayload(resource.hash, needsMoreHashmap, lastMapHash, missingHashes)
         send(RnsPacket.DATA, RnsPacket.RESOURCE_REQ, requestPayload)
     }
@@ -608,20 +741,10 @@ class RnsLinkResourceManager(
         )
     }
 
-    private fun findIncomingByPart(part: ByteArray): String? {
-        for ((key, resource) in incoming.entries) {
-            val partHash = mapHash(resource.randomHash, part)
-            if (resource.hashmap.any { it?.contentEquals(partHash) == true }) {
-                return key
-            }
-        }
-        return null
-    }
-
     private data class AssembledResource(val data: ByteArray, val proof: ByteArray)
 
     private fun assemble(resource: IncomingResource, link: RnsLink): AssembledResource? {
-        val encryptedStream = resource.parts.filterNotNull().fold(ByteArray(0)) { acc, bytes -> acc + bytes }
+        val encryptedStream = concatenate(resource.parts)
         val decrypted = if (resource.encrypted) {
             link.decryptStream(encryptedStream) ?: return null
         } else {
@@ -638,7 +761,18 @@ class RnsLinkResourceManager(
         return AssembledResource(data, proof)
     }
 
-    private fun handleCompletedResource(resource: IncomingResource, data: ByteArray, link: RnsLink) {
+    private fun concatenate(chunks: Array<ByteArray?>): ByteArray {
+        val stream = ByteArrayOutputStream(chunks.sumOf { it?.size ?: 0 })
+        chunks.forEach { if (it != null) stream.write(it, 0, it.size) }
+        return stream.toByteArray()
+    }
+
+    private fun handleCompletedResource(
+        resource: IncomingResource,
+        data: ByteArray,
+        link: RnsLink,
+        sendProof: () -> Unit
+    ) {
         val meta = ResourceMeta(
             requestId = resource.requestId,
             isRequest = resource.isRequest,
@@ -659,26 +793,19 @@ class RnsLinkResourceManager(
                 meta = meta
             )
         }
+        assembly.lastActivityAt = System.currentTimeMillis()
+        assembly.sendLastProof = sendProof
+        assembly.proofRetries = 0
         val index = (resource.segmentIndex - 1).coerceIn(0, assembly.totalSegments - 1)
         if (assembly.segments[index] == null) {
             assembly.segments[index] = data
             assembly.receivedCount += 1
         }
         if (assembly.receivedCount >= assembly.totalSegments) {
-            val combined = assembly.segments.filterNotNull().fold(ByteArray(0)) { acc, bytes -> acc + bytes }
+            val combined = concatenate(assembly.segments)
             incomingSegments.remove(key)
             onResourceComplete(combined, link, assembly.meta)
         }
-    }
-
-    private fun sendProof(
-        hash: ByteArray,
-        proof: ByteArray,
-        link: RnsLink,
-        send: (Int, Int, ByteArray) -> Unit
-    ) {
-        val payload = hash + proof
-        send(RnsPacket.PROOF, RnsPacket.RESOURCE_PRF, payload)
     }
 
     private fun decompressBzip2(data: ByteArray): ByteArray? {
@@ -719,7 +846,8 @@ class RnsLinkResourceManager(
             totalSize = resourceData.size,
             requestId = requestId,
             isRequest = isRequest,
-            isResponse = isResponse
+            isResponse = isResponse,
+            send = send
         ) ?: return false
         outgoing[RnsHex.encode(first.hash)] = first
         if (segments.size > 1) {
@@ -759,7 +887,8 @@ class RnsLinkResourceManager(
         totalSize: Int,
         requestId: ByteArray?,
         isRequest: Boolean,
-        isResponse: Boolean
+        isResponse: Boolean,
+        send: (Int, Int, ByteArray) -> Unit
     ): OutgoingResource? {
         val randomized = addRandomPrefix(segmentData)
         val encrypted = link.encryptStream(randomized.dataWithRandom) ?: return null
@@ -789,7 +918,8 @@ class RnsLinkResourceManager(
             mapHashes = mapHashes,
             parts = parts,
             transferSize = transferSize,
-            totalSize = totalSize
+            totalSize = totalSize,
+            send = send
         )
     }
 }
