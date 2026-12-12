@@ -437,10 +437,10 @@ object MeshCallRouter {
         // Invites can be retried by the caller. Don't spam the UI / create multiple "incoming call"
         // presentations for the same session.
         if (sessions.containsKey(key)) return
-        val identity = if (deliveryHash.isNotEmpty()) {
-            RnsNode.recallIdentity(deliveryHash)
-        } else {
-            null
+        // The invite only claims who is calling. Believe it when the same identity has proven itself on the link,
+        // otherwise anyone could call in the name of a contact.
+        val identity = linkId?.let { RnsNode.getVerifiedPeer(it) }?.takeIf {
+            isCaller(it, deliveryHash, callHash)
         }
         val remoteDest = if (identity != null) {
             buildCallDestination(identity, callHash)
@@ -450,7 +450,7 @@ object MeshCallRouter {
         val quality = MeshCallQuality.fromId(qualityId)
         val session = MeshCallSession(
             sessionId = sessionId,
-            remoteDeliveryHash = deliveryHash,
+            remoteDeliveryHash = if (identity != null) deliveryHash else ByteArray(0),
             remoteCallHash = callHash,
             remoteDestination = remoteDest,
             quality = quality,
@@ -459,6 +459,11 @@ object MeshCallRouter {
         )
         sessions[key] = session
         listeners.forEach { it.onIncomingInvite(session) }
+    }
+
+    internal fun isCaller(identity: RnsIdentity, deliveryHash: ByteArray, callHash: ByteArray): Boolean {
+        return RnsDestination.hash(identity, LxmfConstants.APP_NAME, listOf("delivery")).contentEquals(deliveryHash) &&
+            RnsDestination.hash(identity, APP_NAME, listOf("call")).contentEquals(callHash)
     }
 
     private fun updateSessionLink(sessionId: ByteArray, linkId: ByteArray?) {

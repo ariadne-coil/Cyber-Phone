@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.provider.ContactsContract
+import android.util.Log
 import androidx.core.content.ContextCompat
 import org.fossify.mesh.MeshConfig
 import org.fossify.mesh.MeshIdentityStore
@@ -24,11 +25,16 @@ import org.json.JSONObject
 import kotlin.concurrent.thread
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import java.util.concurrent.ThreadLocalRandom
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.LinkedHashMap
 
 object LxmfRouter {
+    private const val TAG = "LxmfRouter"
+    private const val SENDER_LOOKUP_MS = 20_000L
+    private const val HELD_MESSAGE_LIMIT = 64
     private const val DESTINATION_HASH_LEN = 16
     private const val SIGNATURE_LENGTH = 64
     private const val TIMESTAMP_SIZE = 8
@@ -86,6 +92,8 @@ object LxmfRouter {
     private var localRatchets: List<ByteArray> = emptyList()
     private val propagationPeers = ConcurrentHashMap<String, PropagationPeer>()
     private val propagationBuffer = ConcurrentHashMap<String, MutableMap<String, ByteArray>>()
+    private val heldMessages = ConcurrentHashMap<String, LxmfMessage>()
+    private val heldMessageScheduler = Executors.newSingleThreadScheduledExecutor()
     private val processedTransients = ConcurrentHashMap<String, Long>()
     private val outboundStampCosts = ConcurrentHashMap<String, Int>()
     private val announceListener: (org.fossify.mesh.rns.RnsAnnounce, org.fossify.mesh.rns.RnsPacket) -> Unit = { announce, _ ->
@@ -222,6 +230,7 @@ object LxmfRouter {
         RnsNode.removeAnnounceListener(announceListener)
         propagationPeers.clear()
         propagationBuffer.clear()
+        heldMessages.clear()
         processedTransients.clear()
         outboundStampCosts.clear()
     }
@@ -491,7 +500,41 @@ object LxmfRouter {
             bufferPropagation(message, payload)
             return
         }
-        listeners.forEach { it(message) }
+        acceptIncoming(message)
+    }
+
+    /** Only passes on messages that their sender has signed, so that nobody can write in the name of a contact. */
+    private fun acceptIncoming(message: LxmfMessage) {
+        when {
+            message.signatureValidated -> listeners.forEach { it(message) }
+            RnsNode.recallIdentity(message.sourceHash) != null -> Log.w(TAG, "Dropped a message with a wrong signature")
+            else -> holdUntilSenderIsKnown(message)
+        }
+    }
+
+    /**
+     * Without the sender's announcement the signature cannot be checked, for example right after a restart. Ask the
+     * mesh for it. If nobody answers, show the message anyway, but marked as not verified.
+     */
+    private fun holdUntilSenderIsKnown(message: LxmfMessage) {
+        if (heldMessages.size >= HELD_MESSAGE_LIMIT) return
+        val key = RnsHex.encode(message.hash ?: return)
+        if (heldMessages.putIfAbsent(key, message) != null) return
+        RnsNode.requestPath(message.sourceHash)
+        heldMessageScheduler.schedule({
+            heldMessages.remove(key)?.let { held -> listeners.forEach { it(held) } }
+        }, SENDER_LOOKUP_MS, TimeUnit.MILLISECONDS)
+    }
+
+    private fun recheckHeldMessages(senderHash: ByteArray) {
+        heldMessages.entries
+            .filter { it.value.sourceHash.contentEquals(senderHash) }
+            .forEach { (key, held) ->
+                val packed = held.packed ?: return@forEach
+                if (heldMessages.remove(key, held)) {
+                    acceptIncoming(LxmfMessage.unpackFromBytes(packed, RnsNode::recallIdentity))
+                }
+            }
     }
 
     private fun handlePropagationPacket(packet: RnsPacket, data: ByteArray) {
@@ -600,6 +643,7 @@ object LxmfRouter {
                 val parsed = parseDeliveryAnnounceData(data)
                 updateOutboundStampCost(announce.destinationHash, parsed?.stampCost)
             }
+            recheckHeldMessages(announce.destinationHash)
             forwardBufferedMessages(announce)
             triggerBurstSync()
         }
@@ -1251,7 +1295,6 @@ object LxmfRouter {
         } else {
             data
         }
-        val message = LxmfMessage.unpackFromBytes(lxmfBytes, RnsNode::recallIdentity)
-        listeners.forEach { it(message) }
+        acceptIncoming(LxmfMessage.unpackFromBytes(lxmfBytes, RnsNode::recallIdentity))
     }
 }

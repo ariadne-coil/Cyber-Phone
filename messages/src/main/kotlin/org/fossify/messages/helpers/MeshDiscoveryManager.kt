@@ -7,8 +7,10 @@ import org.fossify.commons.models.SimpleContact
 import org.fossify.messages.extensions.config
 import org.fossify.messages.extensions.getContactFromAddress
 import org.fossify.messages.messaging.sendMessageCompat
+import org.fossify.mesh.MeshConfig
 import org.fossify.mesh.MeshContactHelper
 import org.fossify.mesh.MeshIdentityStore
+import org.fossify.mesh.MeshMode
 import org.fossify.mesh.lxmf.LxmfAddress
 import org.fossify.mesh.lxmf.LxmfConstants
 import org.fossify.mesh.rns.RnsDestination
@@ -217,7 +219,9 @@ object MeshDiscoveryManager {
     ): Boolean {
         val meshAddress = extractMeshAddress(text) ?: return false
         storeMeshAddressForContact(context, address, meshAddress)
-        if (allowAutoReply && shouldAutoReply(context, threadId)) {
+        // Anyone can text a mesh address, so only answer with our own one while the user has mesh switched on.
+        val isMeshOn = MeshConfig.newInstance(context).getMeshMode() != MeshMode.STANDARD_ONLY
+        if (allowAutoReply && isMeshOn && shouldAutoReply(context, threadId)) {
             val reply = buildMeshAddressMessage(context)
             if (!reply.isNullOrBlank()) {
                 val subId = if (subscriptionId >= 0) subscriptionId else SmsManager.getDefaultSmsSubscriptionId()

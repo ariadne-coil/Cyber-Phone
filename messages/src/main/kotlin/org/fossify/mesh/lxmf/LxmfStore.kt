@@ -7,6 +7,7 @@ import org.fossify.commons.extensions.getMyFileUri
 import org.fossify.commons.models.PhoneNumber
 import org.fossify.commons.models.SimpleContact
 import org.fossify.commons.helpers.ensureBackgroundThread
+import org.fossify.messages.R
 import org.fossify.messages.extensions.conversationsDB
 import org.fossify.messages.extensions.getNotificationBitmap
 import org.fossify.messages.extensions.messagesDB
@@ -38,7 +39,11 @@ object LxmfStore {
         val sourceHash = message.sourceHash
         val address = LxmfAddress.encode(sourceHash)
         val threadId = LxmfAddress.threadIdForAddress(address)
-        val body = message.content
+        val body = if (message.signatureValidated) {
+            message.content
+        } else {
+            context.getString(R.string.mesh_unverified_sender, message.content)
+        }
         val timestamp = (message.timestamp ?: (System.currentTimeMillis() / 1000.0)).toInt()
         val messageId = message.hash?.let { LxmfAddress.messageIdForHash(it) }
             ?: LxmfAddress.messageIdForHash(sourceHash + timestamp.toString().toByteArray())

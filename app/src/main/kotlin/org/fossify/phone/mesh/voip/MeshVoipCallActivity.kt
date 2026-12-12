@@ -119,11 +119,14 @@ class MeshVoipCallActivity : SimpleActivity(), MeshCallRouter.Listener {
                 finish()
                 return
             }
-            val addr = LxmfAddress.encode(remoteDeliveryHash!!)
-            if (meshAddress.isNullOrBlank()) {
-                meshAddress = addr
+            if (remoteDeliveryHash!!.isEmpty()) {
+                renderUnverifiedCaller()
+            } else {
+                if (meshAddress.isNullOrBlank()) {
+                    meshAddress = LxmfAddress.encode(remoteDeliveryHash!!)
+                }
+                renderCallerInfo(meshAddress!!)
             }
-            renderCallerInfo(meshAddress!!)
             showIncomingUi()
             startRingtone()
         } else {
@@ -261,6 +264,17 @@ class MeshVoipCallActivity : SimpleActivity(), MeshCallRouter.Listener {
         val resolvedName = displayName?.takeIf { it.isNotBlank() } ?: nameFromContacts ?: meshAddr
         callerNameLabel.text = resolvedName
         callerNumber.text = meshAddr
+        renderCallerDetails()
+    }
+
+    /** The caller did not prove who they are, so do not show the name or address they claim. */
+    private fun renderUnverifiedCaller() = binding.apply {
+        callerNameLabel.text = getString(R.string.unknown_caller)
+        callerNumber.text = ""
+        renderCallerDetails()
+    }
+
+    private fun renderCallerDetails() = binding.apply {
         callerLocation.beGone()
         callerReputation.beGone()
 

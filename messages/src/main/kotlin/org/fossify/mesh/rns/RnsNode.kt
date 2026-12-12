@@ -1,6 +1,7 @@
 package org.fossify.mesh.rns
 
 import android.content.Context
+import android.util.Log
 import java.util.LinkedHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ConcurrentHashMap
@@ -13,6 +14,7 @@ import java.net.InetAddress
 import java.nio.ByteBuffer
 
 object RnsNode {
+    private const val TAG = "RnsNode"
     private const val DEFAULT_UDP_PORT = 4242
     private const val DEFAULT_MULTICAST_GROUP = "239.255.0.1"
     private const val LINK_REQUEST_RETRY_MS = 1_500L
@@ -377,11 +379,10 @@ object RnsNode {
         val staleLinkIds = ArrayList<String>()
 
         pendingLinksById.forEach { (linkKey, link) ->
-            if (!link.initiator) return@forEach
             val age = now - link.getLastRequestTimeMs()
             when {
                 age > PENDING_LINK_TIMEOUT_MS -> staleLinkIds.add(linkKey)
-                age > LINK_REQUEST_RETRY_MS -> {
+                link.initiator && age > LINK_REQUEST_RETRY_MS -> {
                     try {
                         send(link.buildLinkRequestPacket())
                     } catch (_: Exception) {
@@ -693,6 +694,13 @@ object RnsNode {
         return sendLinkPacket(link, packetType, context, payload, null) != null
     }
 
+    /** Returns who is at the other end of the link, or null when they have not proven it. */
+    fun getVerifiedPeer(linkId: ByteArray): RnsIdentity? {
+        val link = activeLinksById[RnsHex.encode(linkId)] ?: return null
+        // The proof that activates an outgoing link is signed by the destination.
+        return if (link.initiator) link.destination?.identity else link.getRemoteIdentity()
+    }
+
     fun identifyLink(owner: RnsDestination, destination: RnsDestination, identity: RnsIdentity): Boolean {
         val link = ensureLink(owner, destination) ?: return false
         if (!link.isActive()) return false
@@ -791,6 +799,16 @@ object RnsNode {
     }
 
     private fun handleIncoming(raw: ByteArray, iface: RnsInterface) {
+        try {
+            processIncoming(raw, iface)
+        } catch (t: Throwable) {
+            // Anyone nearby can send these bytes. Damaged ones cause all kinds of errors, also an OutOfMemoryError
+            // when they claim an absurd size, and none of them may stop the app.
+            Log.w(TAG, "Ignored a damaged packet: ${t.javaClass.simpleName}")
+        }
+    }
+
+    private fun processIncoming(raw: ByteArray, iface: RnsInterface) {
         lastPacketReceivedMs.set(System.currentTimeMillis())
         rawPacketReceivedCount.incrementAndGet()
         val packet = try {
