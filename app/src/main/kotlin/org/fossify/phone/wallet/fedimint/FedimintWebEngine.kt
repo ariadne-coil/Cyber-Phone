@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.ConsoleMessage
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -134,6 +135,22 @@ object FedimintWebEngine {
                     lastError = RuntimeException("Engine load error: $description")
                     readyLatch?.countDown()
                 }
+            }
+
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                // Without this, Android closes the whole app. The next call starts a new engine.
+                Log.w(TAG, "Wallet engine process is gone, crashed: ${detail.didCrash()}")
+                if (webView === view) {
+                    lastError = RuntimeException("Wallet engine stopped unexpectedly")
+                    webView = null
+                    isReady = false
+                    initProbeStarted = false
+                    readyLatch?.countDown()
+                    val failure = JSONObject().put("ok", false).put("error", "Wallet engine stopped unexpectedly").toString()
+                    pending.keys.toList().forEach { id -> pending.remove(id)?.invoke(failure) }
+                }
+                view.destroy()
+                return true
             }
         }
 
