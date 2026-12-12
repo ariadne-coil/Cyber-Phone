@@ -55,7 +55,7 @@ jobs:
           targets: wasm32-unknown-unknown
 
       - name: Install wasm-bindgen CLI
-        run: cargo install wasm-bindgen-cli --version 0.2.100 --locked
+        run: cargo install wasm-bindgen-cli --version 0.2.106 --locked
 
       - name: Validate signing secrets
         env:
