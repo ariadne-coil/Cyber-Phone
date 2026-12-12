@@ -1,10 +1,13 @@
 package org.fossify.phone.wallet
 
 import android.content.Context
+import android.util.Log
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -15,7 +18,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.fossify.commons.helpers.ensureBackgroundThread
 import org.fossify.phone.extensions.config
-import java.io.IOException
 import java.net.URLDecoder
 import java.time.Instant
 import java.time.format.DateTimeParseException
@@ -86,6 +88,7 @@ object FederationDirectoryManager {
         "https://meta.dev.fedibtc.com/meta.json",
     )
 
+    private const val TAG = "FederationDirectory"
     private const val ASSET_PATH = "wallet/federations.json"
     private const val STALE_AFTER_MS = 24L * 60L * 60L * 1000L
     private const val MAX_DIRECTORY_BYTES = 1024 * 1024
@@ -143,6 +146,7 @@ object FederationDirectoryManager {
             website = "https://www.fedi.xyz/",
             description = "Welcome to E-cash Club",
             invite = "fed11qgqpv9rhwden5te0vekjucm5wf3zu6t09amhxtcpqys2ajnveq8lc5ct6t25kztgrahdhxjptsmzujhjlc74upqnwqr05ggd78dhm",
+            onchainDepositsDisabled = true,
         ),
         FederationEntry(
             id = "fedimint-bitcoin-principles",
@@ -152,6 +156,7 @@ object FederationDirectoryManager {
             website = "https://meta.dev.fedibtc.com/meta.json",
             description = "Welcome to the Bitcoin Principles Federation!",
             invite = "fed11qgqzygrhwden5te0v9cxjtnzd96xxmmfdec8y6twvd5hqmr9wvhxuet59upqzg9jzp5vsn6mzt9ylhun70jy85aa0sn7sepdp4fw5tjdeehah0hfmufvlqem",
+            onchainDepositsDisabled = true,
         ),
     )
 
@@ -161,9 +166,13 @@ object FederationDirectoryManager {
         federations = builtInFallbackFederations,
     )
 
+    // The host uses Let's Encrypt, which replaces its intermediate certificates without notice.
+    // Pin its root certificates instead (https://letsencrypt.org/certificates/), valid until 2035-2045.
     private val directoryCertPinner = CertificatePinner.Builder()
-        .add(TRUSTED_DIRECTORY_HOST, "sha256/trv1iOZSDXyCc/1A5xo174rtH5D7J285htkszwTqNa8=")
-        .add(TRUSTED_DIRECTORY_HOST, "sha256/iFvwVyJSxnQdyaUvUERIf+8qk7gRze3612JMwoO3zdU=")
+        .add(TRUSTED_DIRECTORY_HOST, "sha256/C5+lpZ7tcVwmwQIMcRtPbsQtWLABXhQzejna0wHFr8M=") // ISRG Root X1
+        .add(TRUSTED_DIRECTORY_HOST, "sha256/diGVwiVYbubAI3RW4hB9xU8e/CH2GnkuvVFZE8zmgzI=") // ISRG Root X2
+        .add(TRUSTED_DIRECTORY_HOST, "sha256/sCkq5UWXjg+7mKu9lMhhYF5bGLsy7VI/UNW3tccdR7w=") // Root YE
+        .add(TRUSTED_DIRECTORY_HOST, "sha256/fk6IOKit1ild5647BH06ujSIq5XbCgqlbYl6ANhhi88=") // Root YR
         .build()
 
     private val client by lazy {
@@ -182,13 +191,19 @@ object FederationDirectoryManager {
         }
     }
 
-    private fun decodeDirectory(raw: String): FederationDirectory? {
+    /**
+     * @param knownIds federations of Fedi's meta.json that are kept even when Fedi does not list them publicly
+     */
+    internal fun decodeDirectory(raw: String, knownIds: Set<String> = emptySet()): FederationDirectory? {
         val text = raw.trim()
         if (text.isBlank()) return null
 
-        // Preferred schema.
+        // Preferred schema. Every field has a default, so Fedi's meta.json decodes here too, as an empty directory.
         runCatching {
-            return json.decodeFromString(FederationDirectory.serializer(), text)
+            val directory = json.decodeFromString(FederationDirectory.serializer(), text)
+            if (directory.federations.isNotEmpty() || directory.liquidityProviders.isNotEmpty()) {
+                return directory
+            }
         }
 
         // Legacy/simple schema: plain array of entries.
@@ -200,54 +215,9 @@ object FederationDirectoryManager {
         // Fedi meta.json schema: top-level object keyed by federation id.
         // We normalize it into our internal federation list.
         runCatching {
-            val root = json.parseToJsonElement(text).jsonObject
-            val entries = root.mapNotNull { (key, value) ->
-                val obj = value.jsonObject
-                val invite = normalizeInviteCode(obj["invite_code"]?.jsonPrimitive?.contentOrNull.orEmpty())
-                if (invite.isBlank()) {
-                    return@mapNotNull null
-                }
-
-                val name = obj["federation_name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                if (name.isBlank()) {
-                    return@mapNotNull null
-                }
-
-                val isPublic = obj["public"]?.jsonPrimitive?.contentOrNull?.trim()
-                    ?.equals("true", ignoreCase = true) == true
-                val previewMessage = obj["preview_message"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                val welcomeMessage = obj["welcome_message"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                val include = isPublic || previewMessage.isNotBlank() || welcomeMessage.isNotBlank()
-                if (!include) {
-                    return@mapNotNull null
-                }
-
-                val website = obj["meta_external_url"]?.jsonPrimitive?.contentOrNull?.trim()
-                    ?: obj["tos_url"]?.jsonPrimitive?.contentOrNull?.trim()
-                val description = previewMessage.ifBlank { welcomeMessage }
-                val onchainDisabled = parseBooleanish(
-                    obj["onchain_deposits_disabled"]?.jsonPrimitive?.contentOrNull
-                )
-                val vettedGateways = parseGatewayNodeIds(
-                    obj["vetted_gateways"]?.jsonPrimitive?.contentOrNull
-                )
-                val recurringdApi = normalizeRecurringdApi(
-                    obj["recurringd_api"]?.jsonPrimitive?.contentOrNull
-                )
-
-                FederationEntry(
-                    id = key.trim().ifBlank { name.lowercase().replace(" ", "-") },
-                    name = name,
-                    kind = "fedimint",
-                    invite = invite,
-                    network = if (name.contains("testnet", ignoreCase = true) || name.contains("signet", ignoreCase = true)) "testnet" else "bitcoin",
-                    website = website,
-                    description = description.ifBlank { "Public Fedimint federation." },
-                    onchainDepositsDisabled = onchainDisabled,
-                    vettedGateways = vettedGateways,
-                    recurringdApi = recurringdApi,
-                )
-            }.distinctBy { it.id }
+            val entries = json.parseToJsonElement(text).jsonObject
+                .mapNotNull { (key, value) -> (value as? JsonObject)?.let { decodeFediEntry(key.trim(), it, knownIds) } }
+                .distinctBy { it.id }
 
             if (entries.isEmpty()) {
                 return@runCatching
@@ -262,6 +232,32 @@ object FederationDirectoryManager {
         return null
     }
 
+    private fun decodeFediEntry(id: String, obj: JsonObject, knownIds: Set<String>): FederationEntry? {
+        fun text(key: String) = (obj[key] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+
+        val invite = normalizeInviteCode(text("invite_code"))
+        val name = text("federation_name")
+        if (id.isBlank() || invite.isBlank() || name.isBlank()) return null
+
+        // Do not offer federations that are private or have already shut down.
+        val hasEnded = text("popup_end_timestamp").toLongOrNull()?.let { it * 1000L < System.currentTimeMillis() } == true
+        val isOffered = text("public").equals("true", ignoreCase = true) && !hasEnded
+        if (!isOffered && id !in knownIds) return null
+
+        return FederationEntry(
+            id = id,
+            name = name,
+            kind = "fedimint",
+            invite = invite,
+            network = if (name.contains("testnet", ignoreCase = true) || name.contains("signet", ignoreCase = true)) "testnet" else "bitcoin",
+            website = text("meta_external_url").ifBlank { text("tos_url") }.ifBlank { null },
+            description = text("preview_message").ifBlank { text("welcome_message") }.ifBlank { "Public Fedimint federation." },
+            onchainDepositsDisabled = parseBooleanish(text("onchain_deposits_disabled")),
+            vettedGateways = parseGatewayNodeIds(text("vetted_gateways")),
+            recurringdApi = normalizeRecurringdApi(text("recurringd_api")),
+        )
+    }
+
     private fun loadAssetDirectory(context: Context): FederationDirectory? {
         return try {
             val assetJson = context.assets.open(ASSET_PATH).bufferedReader().use { it.readText() }
@@ -271,37 +267,27 @@ object FederationDirectoryManager {
         }
     }
 
-    private fun mergeDirectories(primary: FederationDirectory?, fallback: FederationDirectory?): FederationDirectory? {
+    /**
+     * Adds the [fallback] entries that [primary] lacks. Entries of [primary] are never dropped, because the wallet
+     * file of a federation is named after its id: without its entry the user cannot reach the money in it.
+     */
+    internal fun mergeDirectories(primary: FederationDirectory?, fallback: FederationDirectory?): FederationDirectory? {
         if (primary == null && fallback == null) return null
+
+        val primaryEntries = primary?.federations.orEmpty().mapNotNull { normalizeEntryWithId(it) }
+        val primaryIds = primaryEntries.map { it.id }.toSet()
+        val primaryKeys = primaryEntries.flatMap { listOf(canonicalFederationKey(it), displayFederationKey(it)) }.toSet()
 
         // Keep fallback defaults, then let primary override by id.
         val merged = linkedMapOf<String, FederationEntry>()
-        fallback?.federations.orEmpty().forEach { entry ->
-            val normalized = normalizeEntry(entry)
-            val id = normalized.id.trim()
-            if (id.isNotBlank()) {
-                merged[id] = normalized
+        fallback?.federations.orEmpty().mapNotNull { normalizeEntryWithId(it) }.forEach { entry ->
+            val isDuplicate = canonicalFederationKey(entry) in primaryKeys || displayFederationKey(entry) in primaryKeys
+            if (entry.id in primaryIds || !isDuplicate) {
+                merged[entry.id] = entry
             }
         }
-        primary?.federations.orEmpty().forEach { entry ->
-            val normalized = normalizeEntry(entry)
-            val id = normalized.id.trim()
-            if (id.isNotBlank()) {
-                merged[id] = mergeEntryKeepingValidFallback(merged[id], normalized)
-            }
-        }
-
-        val mergedProviders = linkedMapOf<String, LiquidityProviderEntry>()
-        fallback?.liquidityProviders.orEmpty().forEach { provider ->
-            val normalized = normalizeLiquidityProvider(provider) ?: return@forEach
-            mergedProviders[normalized.id] = normalized
-        }
-        primary?.liquidityProviders.orEmpty().forEach { provider ->
-            val normalized = normalizeLiquidityProvider(provider) ?: return@forEach
-            mergedProviders[normalized.id] = mergeLiquidityProviderKeepingValidFallback(
-                mergedProviders[normalized.id],
-                normalized,
-            )
+        primaryEntries.forEach { entry ->
+            merged[entry.id] = mergeEntryKeepingValidFallback(merged[entry.id], entry)
         }
 
         val mergedUpdatedAt = when {
@@ -312,34 +298,55 @@ object FederationDirectoryManager {
         return FederationDirectory(
             version = maxOf(primary?.version ?: 1, fallback?.version ?: 1),
             updatedAt = mergedUpdatedAt,
-            federations = dedupeFederations(merged.values.toList()),
-            liquidityProviders = dedupeLiquidityProviders(mergedProviders.values.toList()),
+            federations = merged.values.toList(),
+            liquidityProviders = mergeLiquidityProviders(primary, fallback),
         )
     }
 
-    private fun dedupeFederations(entries: List<FederationEntry>): List<FederationEntry> {
-        if (entries.isEmpty()) return entries
+    /**
+     * Updates the federations in [known] from a downloaded list and adds new ones. It never drops a known federation
+     * or changes its id, see [mergeDirectories].
+     */
+    internal fun applyRemoteDirectory(known: FederationDirectory, remote: FederationDirectory): FederationDirectory {
+        val merged = linkedMapOf<String, FederationEntry>()
+        known.federations.mapNotNull { normalizeEntryWithId(it) }.forEach { merged[it.id] = it }
+        val idByInvite = merged.values.filter { it.invite.isNotBlank() }.associate { it.invite.lowercase() to it.id }
 
-        // Pass 1: keep latest by canonical key (invite/id).
-        val byCanonical = dedupeKeepingLatest(entries.map { normalizeEntry(it) }) { canonicalFederationKey(it) }
-        // Pass 2: keep latest by user-visible key (name+network) to collapse remote/fallback duplicates.
-        return dedupeKeepingLatest(byCanonical) { displayFederationKey(it) }
-    }
-
-    private fun dedupeKeepingLatest(
-        entries: List<FederationEntry>,
-        keySelector: (FederationEntry) -> String,
-    ): List<FederationEntry> {
-        val seen = hashSetOf<String>()
-        val dedupedReversed = arrayListOf<FederationEntry>()
-        for (entry in entries.asReversed()) {
-            val key = keySelector(entry)
-            if (seen.add(key)) {
-                dedupedReversed.add(entry)
+        remote.federations.mapNotNull { normalizeEntryWithId(it) }.forEach { entry ->
+            val id = entry.id.takeIf { it in merged } ?: idByInvite[entry.invite.lowercase()] ?: entry.id
+            val existing = merged[id]
+            // A download must not turn the built-in Bitcoin wallet into a federation, or the other way around.
+            if (existing == null || existing.kind == entry.kind) {
+                merged[id] = mergeEntryKeepingValidFallback(existing, entry.copy(id = id))
             }
         }
-        dedupedReversed.reverse()
-        return dedupedReversed
+
+        return FederationDirectory(
+            version = maxOf(known.version, remote.version),
+            updatedAt = remote.updatedAt ?: known.updatedAt,
+            federations = merged.values.toList(),
+            liquidityProviders = mergeLiquidityProviders(remote, known),
+        )
+    }
+
+    private fun normalizeEntryWithId(entry: FederationEntry): FederationEntry? {
+        return normalizeEntry(entry).let { it.copy(id = it.id.trim()) }.takeIf { it.id.isNotBlank() }
+    }
+
+    private fun mergeLiquidityProviders(
+        primary: FederationDirectory?,
+        fallback: FederationDirectory?,
+    ): List<LiquidityProviderEntry> {
+        val merged = linkedMapOf<String, LiquidityProviderEntry>()
+        fallback?.liquidityProviders.orEmpty().forEach { provider ->
+            val normalized = normalizeLiquidityProvider(provider) ?: return@forEach
+            merged[normalized.id] = normalized
+        }
+        primary?.liquidityProviders.orEmpty().forEach { provider ->
+            val normalized = normalizeLiquidityProvider(provider) ?: return@forEach
+            merged[normalized.id] = mergeLiquidityProviderKeepingValidFallback(merged[normalized.id], normalized)
+        }
+        return dedupeLiquidityProviders(merged.values.toList())
     }
 
     private fun dedupeLiquidityProviders(entries: List<LiquidityProviderEntry>): List<LiquidityProviderEntry> {
@@ -966,6 +973,8 @@ object FederationDirectoryManager {
         val cfg = context.config
         val now = System.currentTimeMillis()
         return try {
+            val known = loadDirectory(context) ?: return false
+            val knownIds = known.federations.map { it.id }.toSet()
             var loadedRemote: FederationDirectory? = null
             for (url in DIRECTORY_URLS) {
                 if (!isAllowedDirectoryUrl(url)) {
@@ -979,7 +988,7 @@ object FederationDirectoryManager {
                     if (bodyBytes.isEmpty() || bodyBytes.size > MAX_DIRECTORY_BYTES) return@use
                     val body = bodyBytes.toString(Charsets.UTF_8).trim()
                     if (body.isBlank()) return@use
-                    val decoded = decodeDirectory(body) ?: return@use
+                    val decoded = decodeDirectory(body, knownIds) ?: return@use
                     loadedRemote = decoded
                     return@use
                 }
@@ -989,12 +998,7 @@ object FederationDirectoryManager {
             }
 
             val remote = loadedRemote ?: return false
-            // Parse remote then merge with bundled defaults so built-in federations
-            // remain available even if a remote directory is temporarily incomplete.
-            val merged = mergeDirectories(
-                remote,
-                mergeDirectories(loadAssetDirectory(context), builtInFallbackDirectory)
-            ) ?: return false
+            val merged = applyRemoteDirectory(known, remote)
 
             val encoded = json.encodeToString(FederationDirectory.serializer(), merged)
             val newHash = sha256Hex(encoded)
@@ -1018,9 +1022,8 @@ object FederationDirectoryManager {
             cfg.walletDirectoryLastHash = newHash
             cfg.walletDirectoryLastUpdatedAtMs = newUpdatedAtMs
             true
-        } catch (_: IOException) {
-            false
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not refresh the federation list: $e")
             false
         }
     }
