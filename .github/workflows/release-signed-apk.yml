@@ -115,8 +115,12 @@ jobs:
           check_engine "$AAB_PATH" base/assets
 
           BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          APK_CERT=$({ "$BUILD_TOOLS/apksigner" verify --print-certs "$APK_PATH" || true; } | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
-          [ "$APK_CERT" = "$EXPECTED_CERT_SHA256" ] || fail "Unexpected APK signing certificate: ${APK_CERT:-none}"
+          # The signer prefix differs between build-tools versions, so only the digests are read.
+          APK_SIGNATURE=$("$BUILD_TOOLS/apksigner" verify --print-certs "$APK_PATH" 2>&1) ||
+            { echo "$APK_SIGNATURE"; fail "The APK signature is not valid"; }
+          APK_CERT=$(grep -oiE 'certificate SHA-256 digest: *[0-9a-f]{64}' <<< "$APK_SIGNATURE" | grep -oiE '[0-9a-f]{64}' | sort -u || true)
+          [ "$APK_CERT" = "$EXPECTED_CERT_SHA256" ] ||
+            { echo "$APK_SIGNATURE"; fail "Unexpected APK signing certificate: ${APK_CERT:-none}"; }
           VERIFY_OUTPUT=$(jarsigner -verify "$AAB_PATH" 2>&1 || true)
           grep -q '^jar verified' <<< "$VERIFY_OUTPUT" || fail "The bundle signature is not valid"
           # jarsigner only warns about files added after signing.
@@ -126,7 +130,8 @@ jobs:
 
           BADGING=$("$BUILD_TOOLS/aapt2" dump badging "$APK_PATH")
           grep -q "versionCode='$VERSION_CODE' versionName='$VERSION_NAME'" <<< "$BADGING" ||
-            fail "The APK version is not $VERSION_NAME ($VERSION_CODE)"
+            { head -1 <<< "$BADGING"; fail "The APK version is not $VERSION_NAME ($VERSION_CODE)"; }
+          echo "Verified $VERSION_NAME ($VERSION_CODE), certificate $APK_CERT"
 
           echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
           echo "VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
