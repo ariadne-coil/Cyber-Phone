@@ -86,6 +86,7 @@ object RnsNode {
         )
         resourceListeners.forEach { it(resource) }
     }
+    private val recentPackets = RecentPackets()
     private val pendingLinksById = ConcurrentHashMap<String, RnsLink>()
     private val pendingLinksByDestination = ConcurrentHashMap<String, String>()
     private val activeLinksById = ConcurrentHashMap<String, RnsLink>()
@@ -163,6 +164,7 @@ object RnsNode {
             resourceSeen.clear()
             resourceRequests.clear()
             resourceAssemblers.clear()
+            recentPackets.clear()
             pendingLinksById.clear()
             pendingLinksByDestination.clear()
             activeLinksById.clear()
@@ -504,6 +506,11 @@ object RnsNode {
         }
     }
 
+    /** Whether the destination was last heard without another device in between. */
+    fun isDirectNeighbor(destinationHash: ByteArray): Boolean {
+        return pathTable[RnsHex.encode(destinationHash)]?.hops == 0
+    }
+
     fun getAnnounceReceivedCount(): Long = announceReceivedCount.get()
 
     fun getLastPacketReceivedMs(): Long = lastPacketReceivedMs.get()
@@ -540,7 +547,9 @@ object RnsNode {
         resourceAdvertisementListeners.remove(listener)
     }
 
+    /** Everyone nearby can ask for the resource and read it, so it has to be encrypted. */
     fun advertiseResource(resource: RnsResource) {
+        require(resource.encrypted) { "Resource is not encrypted" }
         cacheResource(resource)
         val totalParts = countParts(resource.data.size)
         val advertisement = RnsResourceAdvertisement(
@@ -769,6 +778,8 @@ object RnsNode {
         lastPacketSentMs.set(System.currentTimeMillis())
         rawPacketSentCount.incrementAndGet()
         val raw = packet.pack()
+        // Broadcasts also come back to this phone.
+        if (isResourcePacket(packet)) recentPackets.add(raw)
         val iface = interfaceName?.let { name -> interfaces.firstOrNull { it.name == name } }
         if (iface != null) {
             iface.send(raw)
@@ -837,9 +848,13 @@ object RnsNode {
         }
 
         if (destination.type == RnsDestination.LINK) {
-            handleLinkPacket(packet, iface)
+            if (recentPackets.add(raw)) {
+                handleLinkPacket(packet, iface)
+            }
             return
         }
+
+        if (isResourcePacket(packet) && !recentPackets.add(raw)) return
 
         if (packet.context == RnsPacket.RESOURCE_ADV) {
             handleResourceAdvertisement(raw, packet, iface)
@@ -1156,6 +1171,7 @@ object RnsNode {
         val key = RnsHex.encode(request.hash)
         val resource = resourceCache[key]
         if (resource != null) {
+            if (!resource.encrypted) return
             val indices = request.requestedIndices.takeIf { it.isNotEmpty() }
             sendResourceTo(resource, request.requesterHash, indices)
             return
@@ -1261,6 +1277,12 @@ object RnsNode {
     private fun shouldCacheResource(resource: RnsResource): Boolean {
         // Cache inbound resources for us, and cache resources we originate so we can serve requests.
         return routingEnabled || isLocalDestination(resource.destinationHash) || isLocalDestination(resource.sourceHash)
+    }
+
+    private fun isResourcePacket(packet: RnsPacket): Boolean {
+        return packet.context == RnsPacket.RESOURCE_ADV ||
+            packet.context == RnsPacket.RESOURCE_REQ ||
+            packet.context == RnsPacket.RESOURCE
     }
 
     private fun isLocalDestination(destinationHash: ByteArray): Boolean {
@@ -1619,6 +1641,8 @@ object RnsNode {
             context = context
         )
         val raw = packet.pack()
+        // Broadcasts also come back to this phone.
+        recentPackets.add(raw)
         val iface = interfaceName?.let { name -> interfaces.firstOrNull { it.name == name } }
         if (iface != null) {
             iface.send(raw)

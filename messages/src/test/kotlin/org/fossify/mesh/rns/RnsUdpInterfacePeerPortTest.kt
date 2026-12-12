@@ -26,8 +26,11 @@ class RnsUdpInterfacePeerPortTest {
             forwardAddress = "255.255.255.255",
             forwardPort = listenPort,
             inboundHandler = { raw, _ ->
-                received.add(raw)
-                latch.countDown()
+                // Every packet is sent to several addresses, so copies can arrive.
+                if (received.none { it.contentEquals(raw) }) {
+                    received.add(raw)
+                    latch.countDown()
+                }
             },
             bindAddress = bAddr,
             multicastGroupAddress = null

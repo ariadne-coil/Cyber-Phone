@@ -398,9 +398,7 @@ object LxmfRouter {
         val resource = if (requiresResource) createResourceForMessage(destinationHash, packed) else null
         if (requiresResource) {
             if (resource == null) return false
-            // Avoid duplicate deliveries for small packets: only advertise resources if we are actually going
-            // to use resource transfer (segmented or link-resource), not for direct-packet messages.
-            RnsNode.advertiseResource(resource)
+            offerThroughRelays(destinationHash, remoteIdentity, packed)
             val sentViaLink = RnsNode.sendResourceViaLink(local, remoteDestination, resource)
             if (sentViaLink) return true
             return sendPropagationCopy(packed, destinationHash, remoteIdentity)
@@ -426,6 +424,33 @@ object LxmfRouter {
         }
     }
 
+    /**
+     * Links only reach direct neighbors. Other destinations get large messages through the phones in between, which
+     * pass on resources. Those are readable for everyone nearby, so the message is encrypted for its receiver.
+     */
+    private fun offerThroughRelays(destinationHash: ByteArray, remoteIdentity: RnsIdentity, packed: ByteArray) {
+        val local = deliveryDestination ?: return
+        if (RnsNode.isDirectNeighbor(destinationHash)) return
+        val encrypted = try {
+            remoteIdentity.encrypt(packed, RnsIdentity.getRatchetForDestination(destinationHash))
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not encrypt a message for relays", e)
+            return
+        }
+        RnsNode.advertiseResource(
+            RnsResource(
+                hash = RnsHash.sha256(encrypted),
+                sourceHash = local.hash,
+                destinationHash = destinationHash,
+                kind = RnsResourceKind.LXMF_MESSAGE,
+                encrypted = true,
+                timestamp = System.currentTimeMillis() / 1000L,
+                data = encrypted
+            )
+        )
+    }
+
+    /** This one is only sent over links, which encrypt everything. */
     private fun createResourceForMessage(
         destinationHash: ByteArray,
         packed: ByteArray
@@ -457,7 +482,9 @@ object LxmfRouter {
 
     private fun handleResource(resource: RnsResource) {
         val local = deliveryDestination
-        if (resource.kind == RnsResourceKind.LXMF_PROPAGATION || looksLikePropagation(resource.data)) {
+        // Encrypted data can look like anything.
+        val isPropagation = !resource.encrypted && looksLikePropagation(resource.data)
+        if (resource.kind == RnsResourceKind.LXMF_PROPAGATION || isPropagation) {
             handlePropagationPayload(resource.data)
             return
         }
@@ -1206,12 +1233,9 @@ object LxmfRouter {
         packed: ByteArray
     ) {
         val local = deliveryDestination ?: return
-        val resource = createResourceForMessage(destinationHash, packed)
-        if (resource != null) {
-            RnsNode.advertiseResource(resource)
-        }
+        destination.identity?.let { offerThroughRelays(destinationHash, it, packed) }
         if (packed.size > RnsConstants.MDU) {
-            if (resource == null) return
+            val resource = createResourceForMessage(destinationHash, packed) ?: return
             val sentViaLink = RnsNode.sendResourceViaLink(local, destination, resource)
             if (!sentViaLink) {
                 throw IllegalStateException("Resource link send failed")
