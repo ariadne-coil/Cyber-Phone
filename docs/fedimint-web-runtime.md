@@ -7,7 +7,7 @@ Pinned source:
 
 - Submodule: `third_party/fedimint-web`
 - Upstream: `https://github.com/fedimint/fedimint.git`
-- Pinned commit: `e8570bc6b4f9`
+- Pinned version: `v0.13.1` (`20b0a0188db9`)
 - Crate: `fedimint-client-wasm`
 
 Static source assets kept in the app repo:
@@ -49,7 +49,7 @@ the repo lives on a normal drive mount, Gradle falls back to running this genera
 2. Ensure the Rust toolchain can target WebAssembly:
    - `rustup target add wasm32-unknown-unknown`
 3. Install `wasm-bindgen-cli` matching upstream's pinned `wasm-bindgen` version:
-   - `cargo install --locked wasm-bindgen-cli --version 0.2.100`
+   - `cargo install --locked wasm-bindgen-cli --version 0.2.106`
 
 Release builds do step 1 themselves when the source is missing. Debug builds without the source
 still work, but print a warning and do not include the engine.
@@ -62,7 +62,7 @@ The engine builds natively, without WSL or Visual Studio:
    `wasm32-unknown-unknown` target.
 2. Install `clang`: `winget install LLVM.LLVM`
 3. Put `wasm-bindgen.exe` from the official
-   [0.2.100 release](https://github.com/wasm-bindgen/wasm-bindgen/releases/tag/0.2.100)
+   [0.2.106 release](https://github.com/wasm-bindgen/wasm-bindgen/releases/tag/0.2.106)
    (`x86_64-pc-windows-msvc`) in `%USERPROFILE%\.cargo\bin`. Compiling it with `cargo install`
    also needs a Windows C compiler.
 

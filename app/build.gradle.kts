@@ -302,6 +302,11 @@ tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.con
     dependsOn(generateFedimintWebRuntime)
 }
 
+// Lint reads the assets folder too, so it has to wait when both run in the same build.
+tasks.matching { it.name.contains("lint", ignoreCase = true) }.configureEach {
+    mustRunAfter(generateFedimintWebRuntime)
+}
+
 // Release builds generate the Fedimint engine. This makes sure it really ended up in the assets, so
 // a release can never ship without it.
 abstract class VerifyFedimintEngineTask : DefaultTask() {

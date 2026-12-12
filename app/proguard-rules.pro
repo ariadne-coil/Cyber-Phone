@@ -38,6 +38,16 @@
 # Msgpack uses reflection to load MessageBufferU; keep it for release builds.
 -keep class org.msgpack.core.buffer.MessageBufferU { *; }
 
+# MediaPipe runs the AI spam filter. Its native code looks up classes and methods by name, and crashes
+# the app when one is missing. Protobuf looks up message fields by name as well.
+-keep class com.google.mediapipe.** { *; }
+-keepclassmembers class * extends com.google.protobuf.GeneratedMessageLite {
+    <fields>;
+}
+# Optional parts that MediaPipe refers to but does not ship.
+-dontwarn com.google.auto.value.**
+-dontwarn com.google.mediapipe.proto.**
+
 # JNA (used by ldk-node-android). JNA's native layer looks up specific field/method names via JNI,
 # so we must prevent obfuscation of JNA classes and members.
 -keep class com.sun.jna.** { *; }
@@ -46,13 +56,15 @@
 # ldk-node-android's UniFFI/JNA bindings also rely on reflection and native lookups for structure
 # layouts and callbacks, so we must not shrink/obfuscate them.
 -keep class org.lightningdevkit.ldknode.** { *; }
+# Removed from the Android 37 SDK, but still used by Reprint (through Fossify Commons) on older versions.
+-dontwarn android.hardware.fingerprint.FingerprintManager
+-dontwarn android.hardware.fingerprint.FingerprintManager$*
+
 -dontwarn java.awt.Component
 -dontwarn java.awt.GraphicsEnvironment
 -dontwarn java.awt.HeadlessException
 -dontwarn java.awt.Window
 
--dontwarn com.google.auto.value.AutoValue
--dontwarn com.google.auto.value.AutoValue$Builder
 -dontwarn sun.nio.ch.DirectBuffer
 
 # WebView JS bridges rely on exact method names looked up from JavaScript.

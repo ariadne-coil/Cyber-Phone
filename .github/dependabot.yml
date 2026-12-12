@@ -31,6 +31,10 @@ updates:
       - jitpack
     schedule:
       interval: "weekly"
+    ignore:
+      # Newer versions do not load on Android 8 (see gradle/libs.versions.toml).
+      - dependency-name: "com.google.mediapipe:*"
+        versions: [">= 0.10.28"]
     commit-message:
       prefix: "chore"
       prefix-development: "chore"

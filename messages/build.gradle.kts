@@ -88,6 +88,15 @@ dependencies {
     implementation(libs.zxing.embedded)
     implementation(libs.libphonenumber)
     implementation(libs.mediapipe.tasks.text)
+    constraints {
+        // Security fixes for libraries used by ez-vcard (through Fossify Commons) and MediaPipe.
+        implementation(libs.freemarker)
+        implementation(libs.guava)
+        implementation(libs.jackson.core)
+        implementation(libs.jsoup)
+        implementation(libs.protobuf.javalite)
+    }
     detektPlugins(libs.compose.detekt)
     testImplementation(libs.junit)
+    testImplementation(libs.robolectric)
 }
