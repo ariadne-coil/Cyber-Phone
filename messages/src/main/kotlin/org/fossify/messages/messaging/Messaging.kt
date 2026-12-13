@@ -42,6 +42,7 @@ fun Context.isLongMmsMessage(text: String, settings: Settings = getSendMessageSe
 /**
  * Sends the message using the in-app SmsManager API wrappers if it's an SMS or using android-smsmms for MMS.
  *
+ * @param messageId the failed message that is sent again, with [isMessageIdOfMms] because texts and MMS are numbered separately
  * @throws IllegalStateException when the conversation is encrypted, but there is no key
  */
 @Suppress("DEPRECATION")
@@ -50,7 +51,8 @@ fun Context.sendMessageCompat(
     addresses: List<String>,
     subId: Int?,
     attachments: List<Attachment>,
-    messageId: Long? = null
+    messageId: Long? = null,
+    isMessageIdOfMms: Boolean = false,
 ) {
     val maxLinkSmsParts = 6
     // Fedimint ecash tokens can be long and are frequently blocked/broken when converted to
@@ -95,6 +97,8 @@ fun Context.sendMessageCompat(
             isLongMmsMessage(outgoingText, settings) ||
             cleanAddresses.size > 1 && settings.group
         )
+    // A failed MMS that is sent again as a text would otherwise overwrite the text with the same number.
+    val messageIdToReplace = messageId.takeIf { isMessageIdOfMms == isMms }
     if (isMms) {
         // we send all MMS attachments separately to reduces the chances of hitting provider MMS limit.
         if (attachments.isNotEmpty()) {
@@ -102,16 +106,16 @@ fun Context.sendMessageCompat(
             if (attachments.size > 1) {
                 for (i in 0 until lastIndex) {
                     val attachment = attachments[i]
-                    messagingUtils.sendMmsMessage("", cleanAddresses, attachment, settings, messageId, attachmentKeyThreadId)
+                    messagingUtils.sendMmsMessage("", cleanAddresses, attachment, settings, messageIdToReplace, attachmentKeyThreadId)
                 }
             }
 
             val lastAttachment = attachments[lastIndex]
             messagingUtils.sendMmsMessage(
-                outgoingText, cleanAddresses, lastAttachment, settings, messageId, attachmentKeyThreadId
+                outgoingText, cleanAddresses, lastAttachment, settings, messageIdToReplace, attachmentKeyThreadId
             )
         } else {
-            messagingUtils.sendMmsMessage(outgoingText, cleanAddresses, null, settings, messageId)
+            messagingUtils.sendMmsMessage(outgoingText, cleanAddresses, null, settings, messageIdToReplace)
         }
     } else {
         try {
@@ -120,7 +124,7 @@ fun Context.sendMessageCompat(
                 addresses = cleanAddresses.toSet(),
                 subId = settings.subscriptionId,
                 requireDeliveryReport = settings.deliveryReports,
-                messageId = messageId
+                messageId = messageIdToReplace
             )
         } catch (e: SmsException) {
             when (e.errorCode) {

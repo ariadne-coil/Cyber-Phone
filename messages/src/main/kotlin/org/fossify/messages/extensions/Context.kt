@@ -1171,17 +1171,17 @@ fun Context.restoreAllMessagesFromRecycleBinForConversation(threadId: Long) {
     messagesDB.deleteThreadMessagesFromRecycleBin(threadId)
 }
 
-fun Context.moveMessageToRecycleBin(id: Long) {
+fun Context.moveMessageToRecycleBin(id: Long, isMMS: Boolean) {
     try {
-        messagesDB.insertRecycleBinEntry(RecycleBinMessage(id, System.currentTimeMillis()))
+        messagesDB.insertRecycleBinEntry(RecycleBinMessage(id, isMMS, System.currentTimeMillis()))
     } catch (e: Exception) {
         showErrorToast(e)
     }
 }
 
-fun Context.restoreMessageFromRecycleBin(id: Long) {
+fun Context.restoreMessageFromRecycleBin(id: Long, isMMS: Boolean) {
     try {
-        messagesDB.deleteFromRecycleBin(id)
+        messagesDB.deleteFromRecycleBin(id, isMMS)
     } catch (e: Exception) {
         showErrorToast(e)
     }
@@ -1217,7 +1217,7 @@ fun Context.updateConversationArchivedStatus(threadId: Long, archived: Boolean) 
 fun Context.deleteMessage(id: Long, isMMS: Boolean) {
     if (id < 0) {
         try {
-            messagesDB.delete(id)
+            messagesDB.delete(id, isMMS)
         } catch (e: Exception) {
             showErrorToast(e)
         }
@@ -1231,7 +1231,7 @@ fun Context.deleteMessage(id: Long, isMMS: Boolean) {
         if (isMMS) {
             E2eAttachments.delete(this, listOf(id))
         }
-        messagesDB.delete(id)
+        messagesDB.delete(id, isMMS)
     } catch (e: Exception) {
         showErrorToast(e)
     }
@@ -1239,7 +1239,7 @@ fun Context.deleteMessage(id: Long, isMMS: Boolean) {
 
 fun Context.deleteScheduledMessage(messageId: Long) {
     try {
-        messagesDB.delete(messageId)
+        messagesDB.deleteScheduledMessage(messageId)
     } catch (e: Exception) {
         showErrorToast(e)
     }
@@ -1247,7 +1247,7 @@ fun Context.deleteScheduledMessage(messageId: Long) {
 
 fun Context.markMessageRead(id: Long, isMMS: Boolean) {
     if (id < 0) {
-        messagesDB.markRead(id)
+        messagesDB.markRead(id, isMMS)
         return
     }
     val uri = if (isMMS) Mms.CONTENT_URI else Sms.CONTENT_URI
@@ -1258,7 +1258,7 @@ fun Context.markMessageRead(id: Long, isMMS: Boolean) {
     val selection = "${Sms._ID} = ?"
     val selectionArgs = arrayOf(id.toString())
     contentResolver.update(uri, contentValues, selection, selectionArgs)
-    messagesDB.markRead(id)
+    messagesDB.markRead(id, isMMS)
 }
 
 fun Context.markThreadMessagesRead(threadId: Long) {
@@ -1636,7 +1636,7 @@ fun Context.clearExpiredScheduledMessages(threadId: Long, messagesToDelete: List
 
     try {
         messages.filter { it.isScheduled && it.millis() < cutoff }.forEach { msg ->
-            messagesDB.delete(msg.id)
+            messagesDB.deleteScheduledMessage(msg.id)
         }
         if (messages.filterNot { it.isScheduled && it.millis() < cutoff }.isEmpty()) {
             // delete empty temporary thread

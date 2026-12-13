@@ -138,7 +138,7 @@ class MmsReceiver : MmsReceivedReceiver() {
             context.markMessageRead(mms.id, isMMS = true)
         }
         if (displayResult.shouldPersist && displayBody != mms.body) {
-            context.messagesDB.updateBody(mms.id, displayBody)
+            context.messagesDB.updateBody(mms.id, isMMS = true, displayBody)
         }
 
         val conversation = context.getConversations(mms.threadId).firstOrNull() ?: return

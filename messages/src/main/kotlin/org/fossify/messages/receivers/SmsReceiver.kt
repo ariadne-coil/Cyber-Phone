@@ -190,7 +190,7 @@ class SmsReceiver : BroadcastReceiver() {
 
         context.messagesDB.insertOrUpdate(message)
         if (displayResult.shouldPersist && displayBody != body) {
-            context.messagesDB.updateBody(newMessageId, displayBody)
+            context.messagesDB.updateBody(newMessageId, isMMS = false, displayBody)
         }
 
         if (context.shouldUnarchive()) {

@@ -2,6 +2,7 @@
 package org.fossify.messages.databases
 
 import android.content.Context
+import android.provider.Telephony
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
@@ -36,7 +37,7 @@ import org.fossify.messages.models.RecycleBinMessage
         MessageCategoryCache::class,
         MessageReaction::class
     ],
-    version = 13
+    version = 14
 )
 @TypeConverters(Converters::class)
 abstract class MessagesDatabase : RoomDatabase() {
@@ -79,6 +80,7 @@ abstract class MessagesDatabase : RoomDatabase() {
                             .addMigrations(MIGRATION_10_11)
                             .addMigrations(MIGRATION_11_12)
                             .addMigrations(MIGRATION_12_13)
+                            .addMigrations(createMigration13To14(context.applicationContext))
                             .build()
                     }
                 }
@@ -215,5 +217,75 @@ abstract class MessagesDatabase : RoomDatabase() {
                 )
             }
         }
+
+        /** Texts and MMS are numbered separately, so a message is only identified by its id together with is_mms. */
+        internal fun createMigration13To14(context: Context) = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                val columns = "`id`, `body`, `type`, `status`, `participants`, `date`, `read`, `thread_id`, `is_mms`, " +
+                    "`attachment`, `sender_phone_number`, `sender_name`, `sender_photo_uri`, `subscription_id`, `is_scheduled`"
+                db.apply {
+                    // An entry did not say whether it meant the text or the MMS with that id. Entries that do not
+                    // fit a stored message are dropped: a deleted message that comes back does less harm than
+                    // another one that disappears.
+                    execSQL(
+                        "CREATE TABLE `recycle_bin_messages_new` (`id` INTEGER NOT NULL, `is_mms` INTEGER NOT NULL, " +
+                            "`deleted_ts` INTEGER NOT NULL, PRIMARY KEY(`id`, `is_mms`))"
+                    )
+                    execSQL(
+                        "INSERT INTO `recycle_bin_messages_new` (`id`, `is_mms`, `deleted_ts`) " +
+                            "SELECT r.`id`, m.`is_mms`, r.`deleted_ts` FROM `recycle_bin_messages` r " +
+                            "INNER JOIN `messages` m ON m.`id` = r.`id` " +
+                            "WHERE m.`id` < 0 OR m.`date` <= r.`deleted_ts` / 1000"
+                    )
+                    // When an MMS had been deleted, opening the conversation of the text with that id replaced the stored MMS.
+                    val textIds = ArrayList<Long>()
+                    query("SELECT `id` FROM `recycle_bin_messages_new` WHERE `is_mms` = 0 AND `id` > 0").use { cursor ->
+                        while (cursor.moveToNext()) {
+                            textIds.add(cursor.getLong(0))
+                        }
+                    }
+                    findMmsIds(context, textIds).forEach {
+                        execSQL("DELETE FROM `recycle_bin_messages_new` WHERE `is_mms` = 0 AND `id` = $it")
+                    }
+                    execSQL("DROP TABLE `recycle_bin_messages`")
+                    execSQL("ALTER TABLE `recycle_bin_messages_new` RENAME TO `recycle_bin_messages`")
+
+                    execSQL(
+                        "CREATE TABLE `messages_new` (`id` INTEGER NOT NULL, `body` TEXT NOT NULL, " +
+                            "`type` INTEGER NOT NULL, `status` INTEGER NOT NULL, `participants` TEXT NOT NULL, " +
+                            "`date` INTEGER NOT NULL, `read` INTEGER NOT NULL, `thread_id` INTEGER NOT NULL, " +
+                            "`is_mms` INTEGER NOT NULL, `attachment` TEXT, `sender_phone_number` TEXT NOT NULL, " +
+                            "`sender_name` TEXT NOT NULL, `sender_photo_uri` TEXT NOT NULL, " +
+                            "`subscription_id` INTEGER NOT NULL, `is_scheduled` INTEGER NOT NULL, " +
+                            "PRIMARY KEY(`id`, `is_mms`))"
+                    )
+                    execSQL("INSERT INTO `messages_new` ($columns) SELECT $columns FROM `messages`")
+                    execSQL("DROP TABLE `messages`")
+                    execSQL("ALTER TABLE `messages_new` RENAME TO `messages`")
+                    execSQL("CREATE INDEX IF NOT EXISTS `index_messages_thread_id_date` ON `messages` (`thread_id`, `date`)")
+                }
+            }
+        }
+
+        /** @return those of the [ids] that an MMS in Android's message list has */
+        private fun findMmsIds(context: Context, ids: List<Long>): List<Long> {
+            return try {
+                ids.chunked(MAX_IDS_PER_QUERY).flatMap { chunk ->
+                    val selection = "${Telephony.Mms._ID} IN (${chunk.joinToString()})"
+                    context.contentResolver.query(
+                        Telephony.Mms.CONTENT_URI, arrayOf(Telephony.Mms._ID), selection, null, null
+                    )?.use { cursor ->
+                        List(cursor.count) {
+                            cursor.moveToNext()
+                            cursor.getLong(0)
+                        }
+                    }.orEmpty()
+                }
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+
+        private const val MAX_IDS_PER_QUERY = 500
     }
 }

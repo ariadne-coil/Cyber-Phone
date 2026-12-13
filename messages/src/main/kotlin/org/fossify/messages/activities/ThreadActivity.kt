@@ -281,7 +281,7 @@ class ThreadActivity : SimpleActivity() {
 
     private var isScheduledMessage: Boolean = false
     private var isGroupMessageConfirmationVisible = false
-    private var messageToResend: Long? = null
+    private var messageToResend: ThreadError? = null
     private var scheduledMessage: Message? = null
     private lateinit var scheduledDateTime: DateTime
 
@@ -1084,7 +1084,7 @@ class ThreadActivity : SimpleActivity() {
             messages = messages.map { message ->
                 val displayResult = E2eManager.getDisplayResult(this, message.threadId, message.body, message.date.toLong())
                 if (displayResult.shouldPersist && displayResult.body != message.body) {
-                    messagesDB.updateBody(message.id, displayResult.body)
+                    messagesDB.updateBody(message.id, message.isMMS, displayResult.body)
                 }
                 message.copy(body = displayResult.body)
             }
@@ -1373,7 +1373,7 @@ class ThreadActivity : SimpleActivity() {
             any is Message && any.isScheduled -> showScheduledMessageInfo(any)
             any is ThreadError -> {
                 binding.messageHolder.threadTypeMessage.setText(any.messageText)
-                messageToResend = any.messageId
+                messageToResend = any
             }
         }
     }
@@ -1413,9 +1413,9 @@ class ThreadActivity : SimpleActivity() {
                 cancelScheduleSendPendingIntent(messageId)
             } else {
                 if (toRecycleBin) {
-                    moveMessageToRecycleBin(messageId)
+                    moveMessageToRecycleBin(messageId, message.isMMS)
                 } else if (fromRecycleBin) {
-                    restoreMessageFromRecycleBin(messageId)
+                    restoreMessageFromRecycleBin(messageId, message.isMMS)
                 } else {
                     deleteMessage(messageId, message.isMMS)
                 }
@@ -2179,7 +2179,7 @@ class ThreadActivity : SimpleActivity() {
             items.add(message)
 
             if (message.type == Telephony.Sms.MESSAGE_TYPE_FAILED) {
-                items.add(ThreadError(message.id, message.body))
+                items.add(ThreadError(message.id, message.isMMS, message.body))
             }
 
             if (message.type == Telephony.Sms.MESSAGE_TYPE_OUTBOX) {
@@ -2837,7 +2837,9 @@ class ThreadActivity : SimpleActivity() {
 
         try {
             refreshedSinceSent = false
-            sendMessageCompat(text, addresses, subscriptionId, attachments, messageToResend)
+            sendMessageCompat(
+                text, addresses, subscriptionId, attachments, messageToResend?.messageId, messageToResend?.isMMS == true
+            )
             ensureBackgroundThread {
                 val existingMessages = messages.toSortedMessages()
                 val messages = getMessages(threadId, limit = maxOf(1, attachments.size))
@@ -2868,7 +2870,7 @@ class ThreadActivity : SimpleActivity() {
 
     private fun insertOrUpdateMessage(message: Message) {
         val updatedMessages = messages.toSortedMessages().toMutableList()
-        val messageIndex = updatedMessages.indexOfFirst { it.id == message.id }
+        val messageIndex = updatedMessages.indexOfFirst { Message.areItemsTheSame(it, message) }
         if (messageIndex != -1) {
             updatedMessages[messageIndex] = message
         } else {
@@ -3119,7 +3121,7 @@ class ThreadActivity : SimpleActivity() {
                 TYPE_EDIT -> editScheduledMessage(message)
                 TYPE_SEND -> {
                     messages = messages.toSortedMessages()
-                        .filterNot { message.id == it.id }
+                        .filterNot { Message.areItemsTheSame(message, it) }
                     extractAttachments(message)
                     sendNormalMessage(message.body, message.subscriptionId)
                     cancelScheduledMessageAndRefresh(message.id)
