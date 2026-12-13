@@ -4,11 +4,13 @@ import android.content.Context
 import android.content.res.Resources
 import android.util.Base64
 import org.fossify.mesh.rns.RnsHkdf
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -102,6 +104,40 @@ class E2eManagerTest {
         assertEquals(code, E2eManager.getSecurityCode(" $ben\n".trim()))
         assertNotEquals(code, E2eManager.getSecurityCode(stranger))
         assertNull(E2eManager.getSecurityCode("not a key"))
+    }
+
+    @Test
+    fun attachmentsAreEncryptedWithTheKeyOfTheConversation() {
+        val anna = Phone(threadId = 5)
+        val ben = Phone(threadId = 12)
+        val stranger = Phone(threadId = 1)
+        anna.receiveKey(ben.publicKey)
+        ben.receiveKey(anna.publicKey)
+        stranger.receiveKey(anna.publicKey)
+        val data = ByteArray(300_000) { (it % 251).toByte() }
+        val content = E2eAttachments.Content("Holiday \uD83C\uDFD6.jpg", "image/jpeg", data)
+
+        val sent = anna.use { E2eManager.encryptAttachment(context, 5, content) }
+        val sentText = String(sent, Charsets.ISO_8859_1)
+        assertFalse(sentText.contains("Holiday"))
+        assertFalse(sentText.contains("image/jpeg"))
+        assertFalse(sentText.contains(String(data, 0, 16, Charsets.ISO_8859_1)))
+        assertTrue(E2eAttachments.isEncrypted(sent))
+        assertFalse(E2eAttachments.isEncrypted(data))
+
+        val received = ben.use { E2eManager.decryptAttachment(context, 12, sent) }!!
+        assertEquals(content.name, received.name)
+        assertEquals(content.mimeType, received.mimeType)
+        assertArrayEquals(data, received.data)
+        assertNull(stranger.use { E2eManager.decryptAttachment(context, 1, sent) })
+        sent[sent.size - 1] = (sent.last() + 1).toByte()
+        assertNull(ben.use { E2eManager.decryptAttachment(context, 12, sent) })
+    }
+
+    @Test
+    fun attachmentsAreNotSentWithoutAKey() {
+        val content = E2eAttachments.Content("a.jpg", "image/jpeg", ByteArray(3))
+        assertThrows(Exception::class.java) { E2eManager.encryptAttachment(context, 987, content) }
     }
 
     /** @return null when the message cannot be decrypted, the text for that is not available in unit tests */

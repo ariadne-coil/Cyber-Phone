@@ -326,6 +326,17 @@ object E2eManager {
         return DisplayResult(context.getString(R.string.e2e_decrypt_failed), false)
     }
 
+    /** @throws IllegalStateException when there is no key */
+    fun encryptAttachment(context: Context, threadId: Long, content: E2eAttachments.Content): ByteArray {
+        val secret = getSharedSecret(context, threadId)
+            ?: throw IllegalStateException(context.getString(R.string.e2e_not_sent_unencrypted))
+        return E2eAttachments.encrypt(secret, content)
+    }
+
+    fun decryptAttachment(context: Context, threadId: Long, payload: ByteArray): E2eAttachments.Content? {
+        return getAllSecrets(context, threadId).firstNotNullOfOrNull { E2eAttachments.decrypt(it, payload) }
+    }
+
     private fun decrypt(key: ByteArray, nonce: ByteArray, ciphertext: ByteArray): ByteArray? {
         return try {
             val cipher = Cipher.getInstance(CIPHER_TRANSFORM)

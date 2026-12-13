@@ -16,6 +16,8 @@ import org.fossify.commons.extensions.toast
 import org.fossify.messages.extensions.getThreadId
 import org.fossify.messages.extensions.isPlainTextMimeType
 import org.fossify.messages.extensions.smsSender
+import org.fossify.messages.helpers.E2eAttachments
+import org.fossify.messages.helpers.E2eManager
 import org.fossify.messages.messaging.SmsException.Companion.ERROR_PERSISTING_MESSAGE
 import org.fossify.messages.models.Attachment
 import org.fossify.messages.receivers.MmsSentReceiver
@@ -153,13 +155,15 @@ class MessagingUtils(val context: Context) {
         return SmsMessage.createFromPdu(pdu, format)
     }
 
+    /** @param attachmentKeyThreadId the conversation whose key encrypts the attachment, or null to send it as it is */
     @Deprecated("TODO: Move/rewrite MMS code into the app.")
     fun sendMmsMessage(
         text: String,
         addresses: List<String>,
         attachment: Attachment?,
         settings: Settings,
-        messageId: Long? = null
+        messageId: Long? = null,
+        attachmentKeyThreadId: Long? = null
     ) {
         val transaction = Transaction(context, settings)
         val message = Message(text, addresses.toTypedArray())
@@ -169,6 +173,13 @@ class MessagingUtils(val context: Context) {
                 val uri = attachment.getUri()
                 context.contentResolver.openInputStream(uri)?.use {
                     val bytes = it.readBytes()
+                    if (attachmentKeyThreadId != null) {
+                        val content = E2eAttachments.Content(attachment.filename, attachment.mimetype, bytes)
+                        val encrypted = E2eManager.encryptAttachment(context, attachmentKeyThreadId, content)
+                        val fileName = E2eAttachments.FILE_NAME
+                        message.addMedia(encrypted, E2eAttachments.MIME_TYPE, fileName, fileName)
+                        return@use
+                    }
                     val mimeType = if (attachment.mimetype.isPlainTextMimeType()) {
                         "application/txt"
                     } else {

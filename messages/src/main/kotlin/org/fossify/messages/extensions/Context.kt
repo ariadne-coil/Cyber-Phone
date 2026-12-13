@@ -56,6 +56,7 @@ import org.fossify.messages.R
 import org.fossify.messages.databases.MessagesDatabase
 import org.fossify.messages.helpers.AttachmentUtils.parseAttachmentNames
 import org.fossify.messages.helpers.Config
+import org.fossify.messages.helpers.E2eAttachments
 import org.fossify.messages.helpers.E2eManager
 import org.fossify.messages.helpers.FILE_SIZE_NONE
 import org.fossify.messages.helpers.MAX_MESSAGE_LENGTH
@@ -435,7 +436,7 @@ fun Context.getMMS(
         val participants = getThreadParticipants(threadId, contactsMap)
 
         val isMMS = true
-        val attachment = getMmsAttachment(mmsId)
+        val attachment = getMmsAttachment(mmsId, threadId)
         val body = attachment.text
         val displayBody = E2eManager.getDisplayBody(this, threadId, body, date.toLong())
         var senderNumber = ""
@@ -681,7 +682,7 @@ fun Context.getConversationIds(): List<Long> {
 
 // based on https://stackoverflow.com/a/6446831/1967672
 @SuppressLint("NewApi")
-fun Context.getMmsAttachment(id: Long): MessageAttachment {
+fun Context.getMmsAttachment(id: Long, threadId: Long): MessageAttachment {
     val uri = if (isQPlus()) {
         Mms.Part.CONTENT_URI
     } else {
@@ -728,10 +729,16 @@ fun Context.getMmsAttachment(id: Long): MessageAttachment {
             )
         } else if (mimetype != "application/smil") {
             val attachmentName = attachmentNames?.getOrNull(attachmentCount) ?: ""
-            val attachment = Attachment(
+            val fileUri = Uri.withAppendedPath(uri, partId.toString())
+            val decrypted = if (mimetype.equals(E2eAttachments.MIME_TYPE, ignoreCase = true)) {
+                E2eAttachments.load(this, threadId, id, partId, fileUri)
+            } else {
+                null
+            }
+            val attachment = decrypted ?: Attachment(
                 id = partId,
                 messageId = id,
-                uriString = Uri.withAppendedPath(uri, partId.toString()).toString(),
+                uriString = fileUri.toString(),
                 mimetype = mimetype,
                 width = 0,
                 height = 0,
@@ -1103,7 +1110,12 @@ fun Context.deleteConversation(threadId: Long) {
 
     uri = Mms.CONTENT_URI
     try {
+        val messageIds = ArrayList<Long>()
+        queryCursor(uri, arrayOf(Mms._ID), selection, selectionArgs) { cursor ->
+            messageIds.add(cursor.getLongValue(Mms._ID))
+        }
         contentResolver.delete(uri, selection, selectionArgs)
+        E2eAttachments.delete(this, messageIds)
     } catch (e: Exception) {
         e.printStackTrace()
     }
@@ -1216,6 +1228,9 @@ fun Context.deleteMessage(id: Long, isMMS: Boolean) {
     val selectionArgs = arrayOf(id.toString())
     try {
         contentResolver.delete(uri, selection, selectionArgs)
+        if (isMMS) {
+            E2eAttachments.delete(this, listOf(id))
+        }
         messagesDB.delete(id)
     } catch (e: Exception) {
         showErrorToast(e)

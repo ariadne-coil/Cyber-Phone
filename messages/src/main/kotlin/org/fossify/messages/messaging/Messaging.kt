@@ -68,6 +68,7 @@ fun Context.sendMessageCompat(
     }
     val encryptedText = if (canEncrypt) E2eManager.encryptOutgoing(this, threadId, text) else null
     val outgoingText = encryptedText ?: text
+    val attachmentKeyThreadId = threadId.takeIf { canEncrypt && E2eManager.isThreadEncrypted(this, threadId) }
     val settings = getSendMessageSettings()
     if (subId != null) {
         settings.subscriptionId = subId
@@ -101,12 +102,14 @@ fun Context.sendMessageCompat(
             if (attachments.size > 1) {
                 for (i in 0 until lastIndex) {
                     val attachment = attachments[i]
-                    messagingUtils.sendMmsMessage("", cleanAddresses, attachment, settings, messageId)
+                    messagingUtils.sendMmsMessage("", cleanAddresses, attachment, settings, messageId, attachmentKeyThreadId)
                 }
             }
 
             val lastAttachment = attachments[lastIndex]
-            messagingUtils.sendMmsMessage(outgoingText, cleanAddresses, lastAttachment, settings, messageId)
+            messagingUtils.sendMmsMessage(
+                outgoingText, cleanAddresses, lastAttachment, settings, messageId, attachmentKeyThreadId
+            )
         } else {
             messagingUtils.sendMmsMessage(outgoingText, cleanAddresses, null, settings, messageId)
         }

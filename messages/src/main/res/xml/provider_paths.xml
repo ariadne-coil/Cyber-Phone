@@ -4,4 +4,6 @@
     <cache-path name="attachment_files" path="attachments/"/>
     <!-- Persisted mesh attachments are stored under filesDir/mesh_attachments -->
     <files-path name="mesh_attachment_files" path="mesh_attachments/"/>
+    <!-- Readable versions of encrypted MMS attachments -->
+    <files-path name="e2e_attachment_files" path="e2e_attachments/"/>
 </paths>

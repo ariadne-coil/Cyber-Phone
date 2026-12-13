@@ -3001,7 +3001,10 @@ class ThreadActivity : SimpleActivity() {
             Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                 type = attachment.mimetype
                 addCategory(Intent.CATEGORY_OPENABLE)
-                putExtra(Intent.EXTRA_TITLE, attachment.uriString.split("/").last())
+                putExtra(
+                    Intent.EXTRA_TITLE,
+                    attachment.filename.ifBlank { attachment.uriString.split("/").last() }
+                )
                 launchActivityForResult(
                     intent = this,
                     requestCode = PICK_SAVE_FILE_INTENT,

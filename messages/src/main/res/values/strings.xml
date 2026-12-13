@@ -191,6 +191,7 @@
     <string name="e2e_new_key_message">%1$s sent a new encryption key. That is normal after reinstalling Cyber Phone or changing phones. But the sender of a text can be faked.\n\nCall %1$s and compare this security code with the one in their app under Cyber Features:\n\n%2$s\n\nUntil you decide, the old key stays in use. If you use the new key, your own key is sent to %1$s.</string>
     <string name="e2e_use_new_key">Use new key</string>
     <string name="e2e_keep_old_key">Keep old key</string>
+    <string name="e2e_attachment_decrypt_failed">Encrypted attachment (unable to decrypt)</string>
     <string name="e2e_section_label">E2E keys</string>
     <string name="profile_section">Cyber Features</string>
     <string name="profile_contact_label">Your contact</string>
