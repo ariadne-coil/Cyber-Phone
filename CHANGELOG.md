@@ -11,6 +11,7 @@
 - Messages/encryption: when the key saved in a contact is not the one the conversation uses, the app shows both security codes and asks which key to use. Before, a key scanned into a contact could be ignored without notice.
 - Messages/encryption: keys and mesh addresses are no longer read from or saved to the wrong contact, and a scanned key is also saved when you create a new contact for it.
 - Messages: deleting an MMS no longer also deletes an unrelated text, or the other way round. Emptying the recycle bin could also delete the wrong one.
+- Messages: a conversation opened from the recycle bin only shows the deleted messages. Before, the other messages appeared too and could be deleted there by mistake. Scrolling up no longer brings deleted messages back.
 - Messages: mesh messages and scheduled messages are no longer deleted when the Messages tab opens for the first time. An empty inbox no longer shows an error.
 - Mesh: texts and call invites typed on the phone are really sent over Wi-Fi, also the first one in a conversation.
 - Mesh: photos and long texts are no longer also broadcast unencrypted to everyone nearby. Large transfers are much faster and no longer get stuck.

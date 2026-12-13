@@ -1115,7 +1115,8 @@ class ThreadActivity : SimpleActivity() {
             } catch (e: Exception) {
                 emptyList()
             }
-            if (messages.size > THREAD_INITIAL_LOAD_LIMIT) {
+            // The recycle bin does not load more messages later.
+            if (messages.size > THREAD_INITIAL_LOAD_LIMIT && !isRecycleBin) {
                 messages = messages.takeLast(THREAD_INITIAL_LOAD_LIMIT)
             }
             messages = messages.map { message ->
@@ -1129,7 +1130,7 @@ class ThreadActivity : SimpleActivity() {
             messages = messages
                 .filterNot { it.isScheduled && it.millis() < System.currentTimeMillis() }
                 .toSortedMessages()
-            if (messages.size > MESSAGES_LIMIT) {
+            if (messages.size > MESSAGES_LIMIT && !isRecycleBin) {
                 messages = messages.takeLast(MESSAGES_LIMIT)
             }
 
@@ -1537,17 +1538,30 @@ class ThreadActivity : SimpleActivity() {
     }
 
     private fun fetchOlderMessages(cutoff: Int): List<Message> {
-        val olderFromProvider = getMessages(threadId, cutoff)
         val messageSnapshot = messages.toSortedMessages()
-        val older = olderFromProvider.filterNotInByKey(messageSnapshot) { it.getStableId() }
-
-        if (older.isEmpty()) {
-            allMessagesFetched = true
-            return older
+        val recycledMessages = if (config.useRecycleBin) {
+            messagesDB.getThreadMessagesFromRecycleBin(threadId)
+        } else {
+            emptyList()
         }
 
-        messages = (older + messageSnapshot).toSortedMessages()
-        return older
+        var olderThan = cutoff
+        while (!isRecycleBin) {
+            val page = getMessages(threadId, olderThan).filterNotInByKey(messageSnapshot) { it.getStableId() }
+            val older = page.filterNotInByKey(recycledMessages) { it.getStableId() }
+            if (older.isNotEmpty()) {
+                messages = (older + messageSnapshot).toSortedMessages()
+                return older
+            }
+
+            // Go on when all of them are in the recycle bin.
+            val oldestDate = page.minOfOrNull { it.date } ?: break
+            if (oldestDate >= olderThan) break
+            olderThan = oldestDate
+        }
+
+        allMessagesFetched = true
+        return emptyList()
     }
 
     private fun loadConversation() {
