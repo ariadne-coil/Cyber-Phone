@@ -251,6 +251,11 @@ class Config(context: Context) : BaseConfig(context) {
         get() = prefs.getString(E2E_KEYS_IN_USE, "") ?: ""
         set(value) = prefs.edit().putString(E2E_KEYS_IN_USE, value).apply()
 
+    /** Keys in contacts that the user does not want to use for the conversation, by thread id. */
+    var e2eRejectedContactKeys: String
+        get() = prefs.getString(E2E_REJECTED_CONTACT_KEYS, "") ?: ""
+        set(value) = prefs.edit().putString(E2E_REJECTED_CONTACT_KEYS, value).apply()
+
     /** Changed mesh addresses that the user has not confirmed yet, by thread id. */
     var meshUnconfirmedAddresses: String
         get() = prefs.getString(MESH_UNCONFIRMED_ADDRESSES, "") ?: ""

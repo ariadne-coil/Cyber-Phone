@@ -191,6 +191,12 @@
     <string name="e2e_new_key_message">%1$s sent a new encryption key. That is normal after reinstalling Cyber Phone or changing phones. But the sender of a text can be faked.\n\nCall %1$s and compare this security code with the one in their app under Cyber Features:\n\n%2$s\n\nUntil you decide, the old key stays in use. If you use the new key, your own key is sent to %1$s.</string>
     <string name="e2e_use_new_key">Use new key</string>
     <string name="e2e_keep_old_key">Keep old key</string>
+    <string name="e2e_different_key_title">Different encryption keys</string>
+    <!-- %1$s is the name of the contact, %2$s the security code of the key saved in the contact, %3$s the one of the key in use -->
+    <string name="e2e_different_key_message">The key saved in the contact %1$s is not the one that this conversation uses. One of them may belong to someone else.\n\nCall %1$s and compare these security codes with the one in their app under Cyber Features.\n\nKey saved in the contact:\n%2$s\n\nKey in use:\n%3$s\n\nUntil you decide, the key in use stays. If you use the saved key, your own key is sent to %1$s.</string>
+    <string name="e2e_use_saved_key">Use saved key</string>
+    <string name="e2e_keep_key_in_use">Keep key in use</string>
+    <string name="e2e_security_code_unknown">Unknown</string>
     <string name="e2e_attachment_decrypt_failed">Encrypted attachment (unable to decrypt)</string>
     <string name="e2e_backup_passphrase">Passphrase</string>
     <string name="e2e_backup_passphrase_repeat">Repeat passphrase</string>

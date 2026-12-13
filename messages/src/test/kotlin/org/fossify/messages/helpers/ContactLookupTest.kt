@@ -10,6 +10,7 @@ import android.net.Uri
 import android.provider.ContactsContract
 import org.fossify.commons.models.PhoneNumber
 import org.fossify.commons.models.SimpleContact
+import org.fossify.messages.extensions.config
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Before
@@ -24,6 +25,7 @@ import org.robolectric.shadows.ShadowContentResolver
 @RunWith(RobolectricTestRunner::class)
 class ContactLookupTest {
     private val context: Application = RuntimeEnvironment.getApplication()
+    private val keys = HashMap<String, String>()
 
     @Before
     fun setUp() {
@@ -45,6 +47,59 @@ class ContactLookupTest {
         assertNull(MeshDiscoveryManager.getMeshAddressForContact(context, participant(id = 6, number = "5550999")))
     }
 
+    @Test
+    fun aKeyInTheContactThatTheConversationDoesNotUseIsReported() {
+        val (scanned, byText, rescanned) = List(3) {
+            E2eManager.regenerateKeyPair(context)
+            E2eManager.getPublicKeyBase64(context)
+        }
+        E2eManager.regenerateKeyPair(context)
+        val ben = participant(id = 6, number = "5550102")
+        keys["2"] = scanned
+        assertNull(E2eManager.getDifferentContactKey(context, 5, ben))
+        E2eManager.ensureSharedSecretFromContact(context, 5, ben)
+        assertNull(E2eManager.getDifferentContactKey(context, 5, ben))
+
+        E2eManager.useKey(context, 5, byText)
+        assertEquals(scanned, E2eManager.getDifferentContactKey(context, 5, ben))
+        assertEquals(byText, E2eManager.getKeyInUse(context, 5))
+        E2eManager.rejectContactKey(context, 5, scanned)
+        assertNull(E2eManager.getDifferentContactKey(context, 5, ben))
+        keys["2"] = rescanned
+        assertEquals(rescanned, E2eManager.getDifferentContactKey(context, 5, ben))
+        E2eManager.useKey(context, 5, rescanned)
+        assertNull(E2eManager.getDifferentContactKey(context, 5, ben))
+        keys["2"] = "not a key"
+        assertNull(E2eManager.getDifferentContactKey(context, 5, ben))
+    }
+
+    @Test
+    fun conversationsFromVersion070AreComparedToo() {
+        E2eManager.regenerateKeyPair(context)
+        val scanned = E2eManager.getPublicKeyBase64(context)
+        E2eManager.regenerateKeyPair(context)
+        val backup = E2eManager.buildBackupData(context)
+        val byText = E2eManager.getPublicKeyBase64(context)
+        E2eManager.regenerateKeyPair(context)
+        val ben = participant(id = 6, number = "5550102")
+        E2eManager.useKey(context, 5, byText)
+
+        keys["2"] = scanned
+        context.config.e2eKeysInUse = ""
+        assertEquals(scanned, E2eManager.getDifferentContactKey(context, 5, ben))
+        assertNull(E2eManager.getKeyInUse(context, 5))
+
+        // Once another key pair is imported, the keys cannot be compared any more.
+        E2eManager.importBackupData(context, backup)
+        assertNull(E2eManager.getDifferentContactKey(context, 5, ben))
+
+        context.config.e2eKeysInUse = ""
+        E2eManager.useKey(context, 5, scanned)
+        context.config.e2eKeysInUse = ""
+        assertNull(E2eManager.getDifferentContactKey(context, 5, ben))
+        assertEquals(scanned, E2eManager.getKeyInUse(context, 5))
+    }
+
     private fun participant(id: Int, number: String) = SimpleContact(
         rawId = id,
         contactId = id,
@@ -56,7 +111,7 @@ class ContactLookupTest {
     )
 
     /** Knows the contacts 2 with the number 5550102 and 6 with the number 5550106. */
-    private class Contacts : ContentProvider() {
+    private inner class Contacts : ContentProvider() {
         override fun onCreate() = true
 
         override fun query(
@@ -82,7 +137,7 @@ class ContactLookupTest {
                     projection.orEmpty().map { column ->
                         when {
                             column != ContactsContract.Data.DATA1 -> id
-                            isKey -> "key of $id"
+                            isKey -> keys[id] ?: "key of $id"
                             else -> "mesh:" + id.repeat(32)
                         }
                     }

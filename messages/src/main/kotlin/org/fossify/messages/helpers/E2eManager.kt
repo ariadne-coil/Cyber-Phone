@@ -76,6 +76,7 @@ object E2eManager {
         cfg.e2eKeySentThreads = emptySet()
         cfg.e2eKeySetTimes = ""
         cfg.e2eKeysInUse = ""
+        cfg.e2eRejectedContactKeys = ""
     }
 
     fun getPublicKeyBase64(context: Context): String {
@@ -241,9 +242,49 @@ object E2eManager {
         }
     }
 
-    private fun isKeyInUse(context: Context, threadId: Long, publicKey: String): Boolean {
+    /**
+     * The key in the contact when the conversation uses another one. That happens when a key has been scanned into a
+     * contact without a phone number, and another key came by text before the number was added.
+     *
+     * @return null when there is nothing to decide
+     */
+    fun getDifferentContactKey(
+        context: Context,
+        threadId: Long,
+        contact: org.fossify.commons.models.SimpleContact,
+    ): String? {
+        val keyInUse = getKeyInUse(context, threadId)
+        if (!hasSharedSecret(context, threadId) || keyInUse?.isEmpty() == true) {
+            return null
+        }
+        val contactKey = getContactPublicKey(context, contact)?.takeIf { decodePublicKey(it) != null } ?: return null
+        if (isKeyInUse(context, threadId, contactKey)) {
+            if (keyInUse == null) {
+                setKeyInUse(context.config, threadId, contactKey)
+            }
+            return null
+        }
+        val rejected = decodeMap(context.config.e2eRejectedContactKeys)[threadId.toString()]
+        return contactKey.takeUnless { rejected != null && isSameKey(rejected, it) }
+    }
+
+    fun rejectContactKey(context: Context, threadId: Long, publicKey: String) {
+        val cfg = context.config
+        cfg.e2eRejectedContactKeys = encodeMap(decodeMap(cfg.e2eRejectedContactKeys) + (threadId.toString() to publicKey))
+    }
+
+    /** @return null for conversations from versions up to 0.7.0, which did not store the key, and empty when it is unknown */
+    fun getKeyInUse(context: Context, threadId: Long): String? {
+        return decodeMap(context.config.e2eKeysInUse)[threadId.toString()]
+    }
+
+    private fun setKeyInUse(cfg: Config, threadId: Long, publicKey: String) {
+        cfg.e2eKeysInUse = encodeMap(decodeMap(cfg.e2eKeysInUse) + (threadId.toString() to publicKey.trim()))
+    }
+
+    fun isKeyInUse(context: Context, threadId: Long, publicKey: String): Boolean {
         val secret = getSharedSecret(context, threadId) ?: return false
-        val keyInUse = decodeMap(context.config.e2eKeysInUse)[threadId.toString()]
+        val keyInUse = getKeyInUse(context, threadId)
         return if (keyInUse != null) {
             isSameKey(keyInUse, publicKey)
         } else {
@@ -733,7 +774,7 @@ object E2eManager {
         }
         cfg.e2eSharedSecrets = encodeMap(secrets + (key to newSecret))
         cfg.e2eKeySetTimes = encodeMap(decodeMap(cfg.e2eKeySetTimes) + (key to keySetTimeSeconds.toString()))
-        cfg.e2eKeysInUse = encodeMap(decodeMap(cfg.e2eKeysInUse) + (key to publicKey.trim()))
+        setKeyInUse(cfg, threadId, publicKey)
     }
 
     private fun keepForOldMessages(cfg: Config, key: String, oldSecret: String, newSecret: String? = null) {

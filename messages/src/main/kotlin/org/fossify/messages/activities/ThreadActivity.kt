@@ -289,6 +289,10 @@ class ThreadActivity : SimpleActivity() {
     private var changedIdentityDialog: AlertDialog? = null
     private val shownChangedIdentities = HashSet<String>()
 
+    /** A key in the contact that is not the one the conversation uses. */
+    @Volatile
+    private var differentContactKey: String? = null
+
     private val binding by viewBinding(ActivityThreadBinding::inflate)
     private var pendingActivityResultCode: Int? = null
     private val activityResultLauncher =
@@ -924,7 +928,34 @@ class ThreadActivity : SimpleActivity() {
                         refreshMessages()
                     }
                 },
-                keepOld = { E2eManager.discardUnconfirmedKey(this, threadId) }
+                keepOld = {
+                    E2eManager.discardUnconfirmedKey(this, threadId)
+                    if (key.publicKey == differentContactKey) {
+                        rejectContactKey(key.publicKey)
+                    }
+                }
+            )
+            return
+        }
+
+        val contactKey = differentContactKey?.takeUnless { E2eManager.isKeyInUse(this, threadId, it) }
+        val contactKeyCode = contactKey?.let { E2eManager.getSecurityCode(it) }
+        if (contactKey != null && contactKeyCode != null && shownChangedIdentities.add(contactKey)) {
+            val codeInUse = E2eManager.getKeyInUse(this, threadId)?.let { E2eManager.getSecurityCode(it) }
+                ?: getString(R.string.e2e_security_code_unknown)
+            showChangedIdentityDialog(
+                identity = contactKey,
+                titleId = R.string.e2e_different_key_title,
+                message = getString(R.string.e2e_different_key_message, contact.name, contactKeyCode, codeInUse),
+                useNewId = R.string.e2e_use_saved_key,
+                keepOldId = R.string.e2e_keep_key_in_use,
+                useNew = {
+                    if (E2eManager.useKey(this, threadId, contactKey)) {
+                        sendKeyExchange()
+                        refreshMessages()
+                    }
+                },
+                keepOld = { rejectContactKey(contactKey) }
             )
             return
         }
@@ -948,6 +979,11 @@ class ThreadActivity : SimpleActivity() {
                 keepOld = { MeshDiscoveryManager.discardUnconfirmedAddress(this, threadId) }
             )
         }
+    }
+
+    private fun rejectContactKey(publicKey: String) {
+        E2eManager.rejectContactKey(this, threadId, publicKey)
+        differentContactKey = null
     }
 
     private fun showChangedIdentityDialog(
@@ -1758,6 +1794,9 @@ class ThreadActivity : SimpleActivity() {
         }
         participants.firstOrNull()?.let { contact ->
             E2eManager.ensureSharedSecretFromContact(this, threadId, contact)
+        }
+        differentContactKey = participants.singleOrNull()?.let { contact ->
+            E2eManager.getDifferentContactKey(this, threadId, contact)
         }
         lookUpMeshContact()
     }
