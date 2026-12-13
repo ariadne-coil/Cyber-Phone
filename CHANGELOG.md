@@ -1,13 +1,16 @@
 # Changelog
 
-## v0.7.1 (2026-12-12)
+## v0.7.1 (2026-12-13)
 - Wallet: stays completely idle until you open it. Before, the app asked a price server every hour and downloaded Fedi's federation list every day, also for people who never use the wallet. Amounts in dollars are hidden when the last known price is older than a day.
 - Wallet: the app stays open when Android stops the wallet engine, for example because memory is low.
 - Messages/encryption: encrypted texts can be read by the other person again. Each phone used its own conversation number for the key, and those numbers usually differ. Both phones need this version. A text is never sent unencrypted when its key is missing, the app says so instead.
 - Messages/encryption: when a contact's encryption key or mesh address changes, the new one is only used after you confirm it. Before, a text with a faked sender could replace either without notice. To check a new key, compare its security code with the one under Cyber Features on the other phone. Messages from before the change stay readable.
 - Messages/encryption: photos and files in encrypted conversations are now encrypted too, including their names. Both phones need this version. Older ones only show a file named "encrypted.bin".
 - Messages/encryption: the backup file of your keys is protected with a passphrase. Backup files from older versions can still be imported, but they are not protected. Create a new backup and delete the old file.
+- Messages/encryption: importing a key backup no longer turns off encryption in your conversations.
+- Messages/encryption: when the key saved in a contact is not the one the conversation uses, the app shows both security codes and asks which key to use. Before, a key scanned into a contact could be ignored without notice.
 - Messages/encryption: keys and mesh addresses are no longer read from or saved to the wrong contact, and a scanned key is also saved when you create a new contact for it.
+- Messages: deleting an MMS no longer also deletes an unrelated text, or the other way round. Emptying the recycle bin could also delete the wrong one.
 - Messages: mesh messages and scheduled messages are no longer deleted when the Messages tab opens for the first time. An empty inbox no longer shows an error.
 - Mesh: texts and call invites typed on the phone are really sent over Wi-Fi, also the first one in a conversation.
 - Mesh: photos and long texts are no longer also broadcast unencrypted to everyone nearby. Large transfers are much faster and no longer get stuck.
