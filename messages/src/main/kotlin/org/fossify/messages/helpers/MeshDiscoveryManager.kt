@@ -3,9 +3,14 @@ package org.fossify.messages.helpers
 import android.content.Context
 import android.provider.ContactsContract
 import android.telephony.SmsManager
+import com.google.gson.reflect.TypeToken
+import org.fossify.commons.extensions.hasPermission
+import org.fossify.commons.helpers.PERMISSION_READ_CONTACTS
+import org.fossify.commons.helpers.PERMISSION_WRITE_CONTACTS
 import org.fossify.commons.models.SimpleContact
 import org.fossify.messages.extensions.config
 import org.fossify.messages.extensions.getContactFromAddress
+import org.fossify.messages.extensions.gson.gson
 import org.fossify.messages.messaging.sendMessageCompat
 import org.fossify.mesh.MeshConfig
 import org.fossify.mesh.MeshContactHelper
@@ -209,6 +214,12 @@ object MeshDiscoveryManager {
         return LxmfAddress.encode(destination.hash)
     }
 
+    /**
+     * The first address of a contact is stored right away. The sender of a text can be faked, so a different address is
+     * only kept until the user confirms it, see [getUnconfirmedAddress].
+     *
+     * @return true when the user has to confirm the address
+     */
     fun handleIncomingMeshAddress(
         context: Context,
         address: String,
@@ -217,7 +228,14 @@ object MeshDiscoveryManager {
         subscriptionId: Int,
         allowAutoReply: Boolean = true
     ): Boolean {
+        // Other texts can mention the address of someone else.
+        if (!isMeshAddressMessage(text)) return false
         val meshAddress = extractMeshAddress(text) ?: return false
+        val knownAddress = getMeshAddressForPhoneNumber(context, address)?.let { LxmfAddress.normalize(it) }
+        if (knownAddress != null && LxmfAddress.isMeshAddress(knownAddress) && knownAddress != meshAddress) {
+            setUnconfirmedAddress(context, threadId, meshAddress)
+            return true
+        }
         storeMeshAddressForContact(context, address, meshAddress)
         // Anyone can text a mesh address, so only answer with our own one while the user has mesh switched on.
         val isMeshOn = MeshConfig.newInstance(context).getMeshMode() != MeshMode.STANDARD_ONLY
@@ -229,16 +247,40 @@ object MeshDiscoveryManager {
                 markAutoReplySent(context, threadId)
             }
         }
-        return true
+        return false
+    }
+
+    /** An address that differs from the known one. The user decides between it and the known one. */
+    fun getUnconfirmedAddress(context: Context, threadId: Long): String? {
+        return decodeAddresses(context)[threadId.toString()]
+    }
+
+    fun discardUnconfirmedAddress(context: Context, threadId: Long) = setUnconfirmedAddress(context, threadId, null)
+
+    /** Replaces the mesh address of the contact after the user has confirmed the new one. */
+    fun useAddress(context: Context, address: String, meshAddress: String) {
+        storeMeshAddressForContact(context, address, meshAddress)
+    }
+
+    private fun setUnconfirmedAddress(context: Context, threadId: Long, meshAddress: String?) {
+        val addresses = decodeAddresses(context).toMutableMap()
+        if (meshAddress == null) {
+            addresses.remove(threadId.toString())
+        } else {
+            addresses[threadId.toString()] = meshAddress
+        }
+        context.config.meshUnconfirmedAddresses = if (addresses.isEmpty()) "" else gson.toJson(addresses)
+    }
+
+    private fun decodeAddresses(context: Context): Map<String, String> {
+        val data = context.config.meshUnconfirmedAddresses
+        if (data.isBlank()) return emptyMap()
+        val type = object : TypeToken<Map<String, String>>() {}.type
+        return gson.fromJson(data, type) ?: emptyMap()
     }
 
     fun getMeshAddressForContact(context: Context, contact: SimpleContact): String? {
-        val fromContact = when {
-            contact.contactId > 0 -> MeshContactHelper.getMeshAddress(context, contact.contactId.toLong())
-            contact.rawId > 0 -> MeshContactHelper.getMeshAddress(context, contact.rawId.toLong())
-            else -> null
-        }
-        if (!fromContact.isNullOrBlank()) return fromContact
+        // Participants of a conversation do not carry the id of the contact, so it cannot be used here.
         contact.phoneNumbers.forEach { phoneNumber ->
             val rawValue = phoneNumber.value.orEmpty().trim()
             if (rawValue.isNotEmpty() && LxmfAddress.isMeshAddress(rawValue)) {
@@ -254,7 +296,7 @@ object MeshDiscoveryManager {
 
     fun getMeshAddressForPhoneNumber(context: Context, phoneNumber: String): String? {
         val normalized = phoneNumber.trim()
-        if (normalized.isEmpty()) return null
+        if (normalized.isEmpty() || !context.hasPermission(PERMISSION_READ_CONTACTS)) return null
         val uri = android.net.Uri.withAppendedPath(
             ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
             android.net.Uri.encode(normalized)
@@ -287,6 +329,7 @@ object MeshDiscoveryManager {
     }
 
     private fun storeMeshAddressForContact(context: Context, address: String, meshAddress: String) {
+        if (!context.hasPermission(PERMISSION_WRITE_CONTACTS)) return
         context.getContactFromAddress(address) { contact ->
             val rawId = resolveRawContactId(context, contact) ?: return@getContactFromAddress
             MeshContactHelper.upsertMeshAddressForRawContact(context, rawId, meshAddress)

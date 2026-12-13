@@ -10,6 +10,7 @@ import org.fossify.commons.helpers.SimpleContactsHelper
 import org.fossify.commons.helpers.ensureBackgroundThread
 import org.fossify.commons.models.PhoneNumber
 import org.fossify.commons.models.SimpleContact
+import org.fossify.messages.R
 import org.fossify.messages.extensions.getConversations
 import org.fossify.messages.extensions.getMessages
 import org.fossify.messages.extensions.getNameFromAddress
@@ -53,7 +54,7 @@ class SmsReceiver : BroadcastReceiver() {
                 val date = System.currentTimeMillis()
                 val threadId = appContext.getThreadId(address)
 
-                E2eManager.handleIncomingKeyExchange(
+                val keyExchangeResult = E2eManager.handleIncomingKeyExchange(
                     context = appContext,
                     threadId = threadId,
                     address = address,
@@ -61,7 +62,7 @@ class SmsReceiver : BroadcastReceiver() {
                     receivedAtMillis = date,
                     subscriptionId = subscriptionId
                 )
-                MeshDiscoveryManager.handleIncomingMeshAddress(
+                val isMeshAddressUnconfirmed = MeshDiscoveryManager.handleIncomingMeshAddress(
                     context = appContext,
                     address = address,
                     threadId = threadId,
@@ -69,6 +70,11 @@ class SmsReceiver : BroadcastReceiver() {
                     subscriptionId = subscriptionId,
                     allowAutoReply = true
                 )
+                val noticeId = when {
+                    keyExchangeResult == E2eManager.KeyExchangeResult.NEEDS_CONFIRMATION -> R.string.e2e_new_key_notice
+                    isMeshAddressUnconfirmed -> R.string.mesh_new_address_notice
+                    else -> null
+                }
 
                 handleMessageSync(
                     context = appContext,
@@ -78,7 +84,8 @@ class SmsReceiver : BroadcastReceiver() {
                     date = date,
                     threadId = threadId,
                     subscriptionId = subscriptionId,
-                    status = status
+                    status = status,
+                    notice = noticeId?.let { appContext.getString(it) }
                 )
             } finally {
                 pending.finish()
@@ -95,7 +102,8 @@ class SmsReceiver : BroadcastReceiver() {
         threadId: Long,
         type: Int = Telephony.Sms.MESSAGE_TYPE_INBOX,
         subscriptionId: Int,
-        status: Int
+        status: Int,
+        notice: String? = null
     ) {
         val photoUri = SimpleContactsHelper(context).getPhotoUriFromPhoneNumber(address)
         val bitmap = context.getNotificationBitmap(photoUri)
@@ -215,7 +223,7 @@ class SmsReceiver : BroadcastReceiver() {
                 isMms = false,
                 address = address,
                 senderName = senderName,
-                body = displayBody,
+                body = notice ?: displayBody,
                 threadId = threadId,
                 bitmap = bitmap
             )

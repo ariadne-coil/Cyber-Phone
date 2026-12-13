@@ -236,6 +236,21 @@ class Config(context: Context) : BaseConfig(context) {
         get() = SensitivePrefs.getString(prefs, E2E_SHARED_SECRETS)
         set(value) = SensitivePrefs.putString(prefs, E2E_SHARED_SECRETS, value)
 
+    /** Former secrets of conversations whose key has changed, to keep the older messages readable. */
+    var e2ePreviousSecrets: String
+        get() = SensitivePrefs.getString(prefs, E2E_PREVIOUS_SECRETS)
+        set(value) = SensitivePrefs.putString(prefs, E2E_PREVIOUS_SECRETS, value)
+
+    /** Changed keys that the user has not confirmed yet, by thread id. */
+    var e2eUnconfirmedKeys: String
+        get() = prefs.getString(E2E_UNCONFIRMED_KEYS, "") ?: ""
+        set(value) = prefs.edit().putString(E2E_UNCONFIRMED_KEYS, value).apply()
+
+    /** Changed mesh addresses that the user has not confirmed yet, by thread id. */
+    var meshUnconfirmedAddresses: String
+        get() = prefs.getString(MESH_UNCONFIRMED_ADDRESSES, "") ?: ""
+        set(value) = prefs.edit().putString(MESH_UNCONFIRMED_ADDRESSES, value).apply()
+
     var e2eEncryptedThreads: Set<String>
         get() = prefs.getStringSet(E2E_ENCRYPTED_THREADS, HashSet()) ?: HashSet()
         set(value) = prefs.edit().putStringSet(E2E_ENCRYPTED_THREADS, value).apply()

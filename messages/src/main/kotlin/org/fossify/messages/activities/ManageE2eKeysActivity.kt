@@ -33,6 +33,7 @@ import org.fossify.commons.extensions.viewBinding
 import org.fossify.commons.helpers.PERMISSION_READ_CONTACTS
 import org.fossify.commons.helpers.PERMISSION_WRITE_CONTACTS
 import org.fossify.commons.helpers.NavigationIcon
+import org.fossify.commons.helpers.ensureBackgroundThread
 import org.fossify.commons.models.RadioItem
 import org.fossify.messages.R
 import org.fossify.messages.databinding.ActivityManageE2eKeysBinding
@@ -197,35 +198,17 @@ class ManageE2eKeysActivity : SimpleActivity() {
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             if (result.resultCode != Activity.RESULT_OK) return@registerForActivityResult
             val contactUri = result.data?.data ?: return@registerForActivityResult
-            val contactId = contentResolver.query(
-                contactUri,
-                arrayOf(ContactsContract.Contacts._ID),
-                null,
-                null,
-                null
-            )?.use { cursor ->
-                if (cursor.moveToFirst()) cursor.getLong(0) else null
-            } ?: return@registerForActivityResult
-
-            val rawId = resolveRawContactId(contactId) ?: return@registerForActivityResult
-            val identity = pendingIdentity ?: return@registerForActivityResult
-            if (!hasPermission(PERMISSION_WRITE_CONTACTS)) {
-                handlePermission(PERMISSION_WRITE_CONTACTS) { granted ->
-                    if (granted) {
-                        saveIdentityToRawContact(rawId, identity)
-                        toast(R.string.profile_mesh_saved)
-                        pendingIdentity = null
-                    }
-                }
-                return@registerForActivityResult
-            }
-            saveIdentityToRawContact(rawId, identity)
-            toast(R.string.profile_mesh_saved)
-            pendingIdentity = null
+            savePendingIdentityTo(contactUri)
         }
 
     private val createContact =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val contactUri = result.data?.data
+            if (result.resultCode == Activity.RESULT_OK && contactUri != null) {
+                // Some contacts apps only save the fields they know, so the key has to be added here.
+                savePendingIdentityTo(contactUri)
+                return@registerForActivityResult
+            }
             if (result.resultCode == Activity.RESULT_OK) {
                 toast(R.string.profile_mesh_saved)
             }
@@ -265,6 +248,8 @@ class ManageE2eKeysActivity : SimpleActivity() {
             ?: getString(R.string.profile_unknown)
         binding.manageE2eKeysPublicValue.text = E2eManager.getPublicKeyBase64(this)
         binding.manageE2eKeysPrivateValue.text = E2eManager.getPrivateKeyBase64(this)
+        binding.manageE2eKeysSecurityCodeValue.text =
+            E2eManager.getSecurityCode(E2eManager.getPublicKeyBase64(this)) ?: getString(R.string.profile_unknown)
     }
 
     private fun setupActions() {
@@ -777,6 +762,8 @@ class ManageE2eKeysActivity : SimpleActivity() {
                 onchainDestination = identity.walletOnchainAddress?.trim().orEmpty().ifBlank { "bitcoin:" },
                 lightningDestination = identity.walletLightningDestination?.trim().orEmpty().ifBlank { "lightning:" }
             )
+            // Otherwise the contacts app does not tell us which contact it has created.
+            putExtra("finishActivityOnSaveCompleted", true)
             createContact.launch(this)
         }
     }
@@ -796,6 +783,39 @@ class ManageE2eKeysActivity : SimpleActivity() {
     private fun launchContactPicker() {
         val intent = Intent(Intent.ACTION_PICK, ContactsContract.Contacts.CONTENT_URI)
         pickContact.launch(intent)
+    }
+
+    private fun getContactId(contactUri: Uri): Long? {
+        return runCatching {
+            contentResolver.query(
+                contactUri,
+                arrayOf(ContactsContract.Contacts._ID),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getLong(0) else null
+            }
+        }.getOrNull()
+    }
+
+    private fun savePendingIdentityTo(contactUri: Uri) {
+        val contactId = getContactId(contactUri) ?: return
+        val rawId = resolveRawContactId(contactId) ?: return
+        val identity = pendingIdentity ?: return
+        handlePermission(PERMISSION_WRITE_CONTACTS) { granted ->
+            if (granted) {
+                saveIdentityToContact(contactId, rawId, identity)
+                toast(R.string.profile_mesh_saved)
+                pendingIdentity = null
+            }
+        }
+    }
+
+    private fun useScannedKey(contactId: Long, publicKey: String) {
+        ensureBackgroundThread {
+            E2eManager.useKeyInConversationsWith(this, contactId, publicKey)
+        }
     }
 
     private fun resolveRawContactId(contactId: Long): Long? {
@@ -822,9 +842,12 @@ class ManageE2eKeysActivity : SimpleActivity() {
         showIdentitySaveDialog()
     }
 
-    private fun saveIdentityToRawContact(rawId: Long, identity: CyberIdentityPayload) {
+    private fun saveIdentityToContact(contactId: Long, rawId: Long, identity: CyberIdentityPayload) {
         identity.meshAddress?.let { MeshContactHelper.upsertMeshAddressForRawContact(this, rawId, it) }
-        identity.e2ePublicKeyBase64?.let { E2eManager.storeContactPublicKeyForRawContact(this, rawId, it) }
+        identity.e2ePublicKeyBase64?.let {
+            E2eManager.storeContactPublicKeyForRawContact(this, rawId, it)
+            useScannedKey(contactId, it)
+        }
         identity.walletOnchainAddress?.let { WalletContactHelper.upsertWalletOnchainDestination(this, rawId, it) }
         identity.walletLightningDestination?.let { WalletContactHelper.upsertWalletLightningDestination(this, rawId, it) }
     }

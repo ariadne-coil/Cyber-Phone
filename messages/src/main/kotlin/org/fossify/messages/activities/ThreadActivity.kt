@@ -47,6 +47,7 @@ import android.view.WindowManager
 import android.view.animation.OvershootInterpolator
 import android.view.inputmethod.EditorInfo
 import android.widget.RelativeLayout
+import android.widget.ScrollView
 import android.widget.Toast
 import android.webkit.MimeTypeMap
 import androidx.activity.result.contract.ActivityResultContracts
@@ -216,6 +217,7 @@ import org.fossify.messages.helpers.ReactionType
 import org.fossify.messages.helpers.generateRandomId
 import org.fossify.messages.helpers.refreshConversations
 import org.fossify.messages.helpers.refreshMessages
+import org.fossify.commons.views.MyTextView
 import org.fossify.messages.messaging.cancelScheduleSendPendingIntent
 import org.fossify.messages.messaging.isLongMmsMessage
 import org.fossify.messages.messaging.isShortCodeWithLetters
@@ -284,6 +286,8 @@ class ThreadActivity : SimpleActivity() {
     private lateinit var scheduledDateTime: DateTime
 
     private var isAttachmentPickerVisible = false
+    private var changedIdentityDialog: AlertDialog? = null
+    private val shownChangedIdentities = HashSet<String>()
 
     private val binding by viewBinding(ActivityThreadBinding::inflate)
     private var pendingActivityResultCode: Int? = null
@@ -884,14 +888,100 @@ class ThreadActivity : SimpleActivity() {
                 E2eManager.removeContactPublicKey(this, contact)
                 E2eManager.clearSharedSecret(this, threadId)
                 E2eManager.setThreadEncrypted(this, threadId, false)
-            } else {
+            } else if (E2eManager.useKey(this, threadId, newKey)) {
                 E2eManager.storeContactPublicKey(this, contact, newKey)
-                E2eManager.ensureSharedSecretFromContact(this, threadId, contact)
-                E2eManager.setThreadEncrypted(this, threadId, true)
+            } else {
+                toast(R.string.e2e_invalid_key)
+                return@EditContactKeyDialog
             }
             refreshMenuItems()
             toast(R.string.e2e_contact_key_saved)
         }
+    }
+
+    /** Asks about a changed key or mesh address. Closing the dialog keeps the old one and asks again the next time. */
+    private fun askAboutChangedIdentity() {
+        val contact = participants.singleOrNull() ?: return
+        if (isRecycleBin || isFinishing || isDestroyed || changedIdentityDialog?.isShowing == true) {
+            return
+        }
+
+        val key = E2eManager.getUnconfirmedKey(this, threadId)
+        val securityCode = key?.let { E2eManager.getSecurityCode(it.publicKey) }
+        if (key != null && securityCode != null && shownChangedIdentities.add(key.publicKey)) {
+            showChangedIdentityDialog(
+                identity = key.publicKey,
+                titleId = R.string.e2e_new_key_title,
+                message = getString(R.string.e2e_new_key_message, contact.name, securityCode),
+                useNewId = R.string.e2e_use_new_key,
+                keepOldId = R.string.e2e_keep_old_key,
+                useNew = {
+                    if (E2eManager.useKey(this, threadId, key.publicKey, key.receivedAtSeconds)) {
+                        E2eManager.storeContactPublicKey(this, contact, key.publicKey)
+                        // The other phone may have lost our key, for example after a reinstallation.
+                        sendKeyExchange()
+                        refreshMessages()
+                    }
+                },
+                keepOld = { E2eManager.discardUnconfirmedKey(this, threadId) }
+            )
+            return
+        }
+
+        val meshAddress = MeshDiscoveryManager.getUnconfirmedAddress(this, threadId)
+        if (meshAddress != null && shownChangedIdentities.add(meshAddress)) {
+            showChangedIdentityDialog(
+                identity = meshAddress,
+                titleId = R.string.mesh_new_address_title,
+                message = getString(R.string.mesh_new_address_message, contact.name, meshAddress),
+                useNewId = R.string.mesh_use_new_address,
+                keepOldId = R.string.mesh_keep_old_address,
+                useNew = {
+                    val number = contact.phoneNumbers.firstOrNull()?.value.orEmpty()
+                    MeshDiscoveryManager.discardUnconfirmedAddress(this, threadId)
+                    ensureBackgroundThread {
+                        MeshDiscoveryManager.useAddress(this, number, meshAddress)
+                        runOnUiThread { refreshMenuItems() }
+                    }
+                },
+                keepOld = { MeshDiscoveryManager.discardUnconfirmedAddress(this, threadId) }
+            )
+        }
+    }
+
+    private fun showChangedIdentityDialog(
+        identity: String,
+        titleId: Int,
+        message: String,
+        useNewId: Int,
+        keepOldId: Int,
+        useNew: () -> Unit,
+        keepOld: () -> Unit,
+    ) {
+        val messageView = MyTextView(this).apply {
+            text = message
+            setTextIsSelectable(true)
+            setPadding(resources.getDimensionPixelSize(org.fossify.commons.R.dimen.big_margin))
+        }
+        getAlertDialogBuilder()
+            .setPositiveButton(useNewId) { _, _ ->
+                useNew()
+                shownChangedIdentities.remove(identity)
+            }
+            .setNegativeButton(keepOldId) { _, _ ->
+                keepOld()
+                shownChangedIdentities.remove(identity)
+            }
+            .setOnDismissListener {
+                changedIdentityDialog = null
+                refreshMenuItems()
+                askAboutChangedIdentity()
+            }
+            .apply {
+                setupDialogStuff(ScrollView(this@ThreadActivity).apply { addView(messageView) }, this, titleId) {
+                    changedIdentityDialog = it
+                }
+            }
     }
 
     private fun handleActivityResult(requestCode: Int, resultCode: Int, resultData: Intent?) {
@@ -1451,6 +1541,7 @@ class ThreadActivity : SimpleActivity() {
                     jumpToMessage(searchedMessageId)
                 }
                 maybeTriggerIntentAutoSend()
+                askAboutChangedIdentity()
             }
         }
     }
@@ -2982,6 +3073,7 @@ class ThreadActivity : SimpleActivity() {
                 setupThreadTitle()
             }
             setupSIMSelector()
+            askAboutChangedIdentity()
         }
     }
 

@@ -3,18 +3,23 @@ package org.fossify.messages.helpers
 import android.content.Context
 import android.content.ContentValues
 import android.content.Intent
+import android.net.Uri
 import android.provider.ContactsContract
 import android.util.Base64
 import org.fossify.commons.extensions.hasPermission
+import org.fossify.commons.helpers.PERMISSION_READ_CONTACTS
 import org.fossify.commons.helpers.PERMISSION_WRITE_CONTACTS
 import org.fossify.messages.R
 import org.fossify.messages.extensions.config
 import org.fossify.messages.messaging.sendMessageCompat
 import org.fossify.messages.extensions.getContactFromAddress
+import org.fossify.messages.extensions.getThreadParticipants
+import org.fossify.mesh.lxmf.LxmfAddress
 import org.fossify.mesh.rns.RnsHkdf
 import java.security.KeyFactory
 import java.security.KeyPair
 import java.security.KeyPairGenerator
+import java.security.MessageDigest
 import java.security.PrivateKey
 import java.security.PublicKey
 import java.security.SecureRandom
@@ -36,8 +41,14 @@ object E2eManager {
     private const val GCM_TAG_BITS = 128
     private const val NONCE_BYTES = 12
     private val AES_KEY_CONTEXT = "cyberphone-e2e-message".toByteArray(Charsets.UTF_8)
+    private const val MAX_PREVIOUS_SECRETS = 5
+    private const val SECURITY_CODE_GROUPS = 6
+    private const val SECURITY_CODE_GROUP_BYTES = 5
     private const val CONTACT_KEY_MIME = "vnd.android.cursor.item/vnd.cyberphone.e2e_key"
+    private const val UNCONFIRMED_KEY_SEPARATOR = ":"
+    private const val SECRET_SEPARATOR = ","
     private const val CONTACT_KEY_LABEL = "Cyber Phone E2E Key"
+    private const val CONTACT_KEY_SELECTION = "${ContactsContract.Data.MIMETYPE}=? AND ${ContactsContract.Data.CONTACT_ID}=?"
 
     fun ensureKeyPair(context: Context) {
         val cfg = context.config
@@ -55,7 +66,12 @@ object E2eManager {
         val keyPair = generateKeyPair()
         cfg.e2ePublicKey = encodeBase64(keyPair.public.encoded)
         cfg.e2ePrivateKey = encodeBase64(keyPair.private.encoded)
+        forgetConversationKeys(cfg)
+    }
+
+    private fun forgetConversationKeys(cfg: Config) {
         cfg.e2eSharedSecrets = ""
+        cfg.e2ePreviousSecrets = ""
         cfg.e2eEncryptedThreads = emptySet()
         cfg.e2eKeySentThreads = emptySet()
         cfg.e2eKeySetTimes = ""
@@ -101,10 +117,7 @@ object E2eManager {
         val cfg = context.config
         cfg.e2ePublicKey = publicKey
         cfg.e2ePrivateKey = privateKey
-        cfg.e2eSharedSecrets = ""
-        cfg.e2eEncryptedThreads = emptySet()
-        cfg.e2eKeySentThreads = emptySet()
-        cfg.e2eKeySetTimes = ""
+        forgetConversationKeys(cfg)
         return true
     }
 
@@ -120,6 +133,12 @@ object E2eManager {
         return text.startsWith(E2E_ENCRYPTED_MESSAGE_PREFIX)
     }
 
+    enum class KeyExchangeResult { NONE, ACCEPTED, NEEDS_CONFIRMATION }
+
+    /**
+     * The first key of a contact is used right away. The sender of a text can be faked, so a different key is only kept
+     * until the user confirms it, see [getUnconfirmedKey]. Until then the conversation keeps using the old key.
+     */
     fun handleIncomingKeyExchange(
         context: Context,
         threadId: Long,
@@ -127,9 +146,18 @@ object E2eManager {
         text: String,
         receivedAtMillis: Long,
         subscriptionId: Int,
-    ): Boolean {
-        val publicKeyBase64 = extractKeyFromMessage(text) ?: return false
-        val secret = deriveSharedSecret(context, publicKeyBase64) ?: return false
+    ): KeyExchangeResult {
+        val publicKeyBase64 = extractKeyFromMessage(text) ?: return KeyExchangeResult.NONE
+        val secret = deriveSharedSecret(context, publicKeyBase64) ?: return KeyExchangeResult.NONE
+        val knownSecrets = listOfNotNull(
+            getSharedSecret(context, threadId),
+            getContactPublicKeyForAddress(context, address)?.let { deriveSharedSecret(context, it) }
+        )
+        if (knownSecrets.any { !it.contentEquals(secret) }) {
+            setUnconfirmedKey(context, threadId, UnconfirmedKey(publicKeyBase64, receivedAtMillis / 1000L))
+            return KeyExchangeResult.NEEDS_CONFIRMATION
+        }
+
         storeSharedSecret(context, threadId, secret, receivedAtMillis / 1000L)
         setThreadEncrypted(context, threadId, true)
         storeContactPublicKeyForAddress(context, address, publicKeyBase64)
@@ -139,7 +167,73 @@ object E2eManager {
             val message = buildKeyExchangeMessage(context)
             context.sendMessageCompat(message, listOf(address), subscriptionId, emptyList())
         }
+        return KeyExchangeResult.ACCEPTED
+    }
+
+    data class UnconfirmedKey(val publicKey: String, val receivedAtSeconds: Long)
+
+    /** A key that differs from the known one. The user has to decide between [useKey] and [discardUnconfirmedKey]. */
+    fun getUnconfirmedKey(context: Context, threadId: Long): UnconfirmedKey? {
+        val stored = decodeMap(context.config.e2eUnconfirmedKeys)[threadId.toString()] ?: return null
+        val receivedAt = stored.substringBefore(UNCONFIRMED_KEY_SEPARATOR).toLongOrNull() ?: return null
+        return UnconfirmedKey(stored.substringAfter(UNCONFIRMED_KEY_SEPARATOR), receivedAt)
+    }
+
+    fun discardUnconfirmedKey(context: Context, threadId: Long) {
+        setUnconfirmedKey(context, threadId, null)
+    }
+
+    private fun setUnconfirmedKey(context: Context, threadId: Long, key: UnconfirmedKey?) {
+        val keys = decodeMap(context.config.e2eUnconfirmedKeys).toMutableMap()
+        if (key == null) {
+            keys.remove(threadId.toString())
+        } else {
+            keys[threadId.toString()] = "${key.receivedAtSeconds}$UNCONFIRMED_KEY_SEPARATOR${key.publicKey}"
+        }
+        context.config.e2eUnconfirmedKeys = encodeMap(keys)
+    }
+
+    /**
+     * Encrypts the conversation with a key that the user has chosen or confirmed. Replaces any other key.
+     *
+     * @return false when the key is not valid, then nothing changes
+     */
+    fun useKey(
+        context: Context,
+        threadId: Long,
+        publicKey: String,
+        validFromSeconds: Long = System.currentTimeMillis() / 1000L,
+    ): Boolean {
+        val secret = deriveSharedSecret(context, publicKey) ?: return false
+        storeSharedSecret(context, threadId, secret, validFromSeconds)
+        setThreadEncrypted(context, threadId, true)
+        discardUnconfirmedKey(context, threadId)
         return true
+    }
+
+    /** The user has scanned this key, so conversations with the contact must not keep using an older one. */
+    fun useKeyInConversationsWith(context: Context, contactId: Long, publicKey: String) {
+        val cfg = context.config
+        val threadIds = decodeMap(cfg.e2eSharedSecrets).keys + decodeMap(cfg.e2eUnconfirmedKeys).keys
+        threadIds.mapNotNull { it.toLongOrNull() }.forEach { threadId ->
+            val number = context.getThreadParticipants(threadId, null).singleOrNull()
+                ?.phoneNumbers?.firstOrNull()?.value ?: return@forEach
+            if (getContactIdForNumber(context, number) == contactId) {
+                useKey(context, threadId, publicKey)
+            }
+        }
+    }
+
+    /** A short form of a key that two people can compare, for example on the phone. */
+    fun getSecurityCode(publicKey: String): String? {
+        val key = decodePublicKey(publicKey) ?: return null
+        val hash = MessageDigest.getInstance("SHA-256").digest(key.encoded)
+        return (0 until SECURITY_CODE_GROUPS).joinToString(" ") { group ->
+            val start = group * SECURITY_CODE_GROUP_BYTES
+            val number = hash.copyOfRange(start, start + SECURITY_CODE_GROUP_BYTES)
+                .fold(0L) { acc, byte -> (acc shl 8) or (byte.toLong() and 0xFF) }
+            (number % 100_000).toString().padStart(5, '0')
+        }
     }
 
     fun encryptOutgoing(context: Context, threadId: Long, text: String): String? {
@@ -204,13 +298,10 @@ object E2eManager {
             return DisplayResult(text, false)
         }
 
-        val keySetTime = getKeySetTimeSeconds(context, threadId)
-        if (keySetTime != null && messageDateSeconds != null && messageDateSeconds < keySetTime) {
+        val secrets = getAllSecrets(context, threadId)
+        if (secrets.isEmpty()) {
             return DisplayResult(text, false)
         }
-
-        val secret = getSharedSecret(context, threadId)
-            ?: return DisplayResult(text, false)
         val payload = decodeBase64(text.removePrefix(E2E_ENCRYPTED_MESSAGE_PREFIX)) ?: return context.getString(
             R.string.e2e_decrypt_failed
         ).let { DisplayResult(it, false) }
@@ -220,10 +311,19 @@ object E2eManager {
 
         val nonce = payload.copyOfRange(0, NONCE_BYTES)
         val ciphertext = payload.copyOfRange(NONCE_BYTES, payload.size)
-        val plain = decrypt(deriveAesKey(secret), nonce, ciphertext)
-            ?: decrypt(deriveLegacyAesKey(secret, threadId), nonce, ciphertext)
-            ?: return DisplayResult(context.getString(R.string.e2e_decrypt_failed), false)
-        return DisplayResult(String(plain, Charsets.UTF_8), true)
+        val plain = secrets.firstNotNullOfOrNull { secret ->
+            decrypt(deriveAesKey(secret), nonce, ciphertext)
+                ?: decrypt(deriveLegacyAesKey(secret, threadId), nonce, ciphertext)
+        }
+        if (plain != null) {
+            return DisplayResult(String(plain, Charsets.UTF_8), true)
+        }
+
+        val keySetTime = getKeySetTimeSeconds(context, threadId)
+        if (keySetTime != null && messageDateSeconds != null && messageDateSeconds < keySetTime) {
+            return DisplayResult(text, false)
+        }
+        return DisplayResult(context.getString(R.string.e2e_decrypt_failed), false)
     }
 
     private fun decrypt(key: ByteArray, nonce: ByteArray, ciphertext: ByteArray): ByteArray? {
@@ -278,12 +378,11 @@ object E2eManager {
 
     fun clearSharedSecret(context: Context, threadId: Long) {
         val cfg = context.config
-        val secrets = decodeSharedSecrets(cfg.e2eSharedSecrets).toMutableMap()
-        secrets.remove(threadId.toString())
-        cfg.e2eSharedSecrets = encodeSharedSecrets(secrets)
-        val times = decodeKeySetTimes(cfg.e2eKeySetTimes).toMutableMap()
-        times.remove(threadId.toString())
-        cfg.e2eKeySetTimes = encodeKeySetTimes(times)
+        val key = threadId.toString()
+        cfg.e2eSharedSecrets = encodeMap(decodeMap(cfg.e2eSharedSecrets) - key)
+        cfg.e2ePreviousSecrets = encodeMap(decodeMap(cfg.e2ePreviousSecrets) - key)
+        cfg.e2eKeySetTimes = encodeMap(decodeMap(cfg.e2eKeySetTimes) - key)
+        discardUnconfirmedKey(context, threadId)
     }
 
     fun storeContactPublicKey(
@@ -361,25 +460,43 @@ object E2eManager {
         context: Context,
         contact: org.fossify.commons.models.SimpleContact,
     ): String? {
-        val rawId = resolveRawContactId(context, contact)
-        val resolver = context.contentResolver
-        val selection: String
-        val selectionArgs: Array<String>
-        if (rawId != null) {
-            selection = "${ContactsContract.Data.MIMETYPE}=? AND ${ContactsContract.Data.RAW_CONTACT_ID}=?"
-            selectionArgs = arrayOf(CONTACT_KEY_MIME, rawId.toString())
-        } else if (contact.contactId > 0) {
-            selection = "${ContactsContract.Data.MIMETYPE}=? AND ${ContactsContract.Data.CONTACT_ID}=?"
-            selectionArgs = arrayOf(CONTACT_KEY_MIME, contact.contactId.toString())
-        } else {
+        return getContactId(context, contact)?.let { getContactPublicKey(context, it) }
+    }
+
+    private fun getContactPublicKeyForAddress(context: Context, address: String): String? {
+        return getContactIdForNumber(context, address)?.let { getContactPublicKey(context, it) }
+    }
+
+    /**
+     * Participants of a conversation carry the id of the phone number in the conversation instead of the id of the
+     * contact. That can be the id of someone else, so only the phone number tells who the contact is.
+     */
+    private fun getContactId(context: Context, contact: org.fossify.commons.models.SimpleContact): Long? {
+        return contact.phoneNumbers.firstNotNullOfOrNull { getContactIdForNumber(context, it.value.orEmpty()) }
+    }
+
+    private fun getContactIdForNumber(context: Context, number: String): Long? {
+        if (number.isBlank() || LxmfAddress.isMeshLike(number) || !context.hasPermission(PERMISSION_READ_CONTACTS)) {
             return null
         }
+        return context.contentResolver.query(
+            Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(number)),
+            arrayOf(ContactsContract.PhoneLookup.CONTACT_ID),
+            null,
+            null,
+            null
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getLong(0).takeIf { it > 0 } else null
+        }
+    }
 
+    private fun getContactPublicKey(context: Context, contactId: Long): String? {
+        val resolver = context.contentResolver
         val customKey = resolver.query(
             ContactsContract.Data.CONTENT_URI,
             arrayOf(ContactsContract.Data.DATA1),
-            selection,
-            selectionArgs,
+            CONTACT_KEY_SELECTION,
+            arrayOf(CONTACT_KEY_MIME, contactId.toString()),
             null
         )?.use { cursor ->
             if (cursor.moveToFirst()) cursor.getString(0) else null
@@ -388,7 +505,7 @@ object E2eManager {
             return customKey
         }
 
-        return getContactKeyFromImData(resolver, rawId, contact.contactId)
+        return getContactKeyFromImData(resolver, contactId)
     }
 
     fun storeContactPublicKeyForAddress(context: Context, address: String, publicKey: String) {
@@ -403,17 +520,22 @@ object E2eManager {
         context: Context,
         contact: org.fossify.commons.models.SimpleContact,
     ): Long? {
-        if (contact.rawId > 0) {
-            return contact.rawId.toLong()
+        val contactId = getContactId(context, contact) ?: return null
+        // A contact can consist of several raw contacts. An existing key is replaced where it is.
+        val withKey = context.contentResolver.query(
+            ContactsContract.Data.CONTENT_URI,
+            arrayOf(ContactsContract.Data.RAW_CONTACT_ID),
+            CONTACT_KEY_SELECTION,
+            arrayOf(CONTACT_KEY_MIME, contactId.toString()),
+            null
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getLong(0) else null
         }
-        if (contact.contactId <= 0) {
-            return null
-        }
-        return context.contentResolver.query(
+        return withKey ?: context.contentResolver.query(
             ContactsContract.RawContacts.CONTENT_URI,
             arrayOf(ContactsContract.RawContacts._ID),
             "${ContactsContract.RawContacts.CONTACT_ID}=? AND ${ContactsContract.RawContacts.DELETED}=0",
-            arrayOf(contact.contactId.toString()),
+            arrayOf(contactId.toString()),
             null
         )?.use { cursor ->
             if (cursor.moveToFirst()) cursor.getLong(0) else null
@@ -511,21 +633,9 @@ object E2eManager {
     @Suppress("DEPRECATION")
     private fun getContactKeyFromImData(
         resolver: android.content.ContentResolver,
-        rawId: Long?,
-        contactId: Int,
+        contactId: Long,
     ): String? {
-        val idColumn: String
-        val idValue: String
-        if (rawId != null) {
-            idColumn = ContactsContract.Data.RAW_CONTACT_ID
-            idValue = rawId.toString()
-        } else if (contactId > 0) {
-            idColumn = ContactsContract.Data.CONTACT_ID
-            idValue = contactId.toString()
-        } else {
-            return null
-        }
-        val (selection, selectionArgs) = buildImSelection(idColumn, idValue)
+        val (selection, selectionArgs) = buildImSelection(ContactsContract.Data.CONTACT_ID, contactId.toString())
         return resolver.query(
             ContactsContract.Data.CONTENT_URI,
             arrayOf(ContactsContract.CommonDataKinds.Im.DATA),
@@ -568,14 +678,31 @@ object E2eManager {
         keySetTimeSeconds: Long
     ) {
         val cfg = context.config
-        val secrets = decodeSharedSecrets(cfg.e2eSharedSecrets).toMutableMap()
-        secrets[threadId.toString()] = encodeBase64(secret)
-        cfg.e2eSharedSecrets = encodeSharedSecrets(secrets)
-        setKeySetTimeSeconds(context, threadId, keySetTimeSeconds)
+        val key = threadId.toString()
+        val newSecret = encodeBase64(secret)
+        val secrets = decodeMap(cfg.e2eSharedSecrets)
+        val oldSecret = secrets[key]
+        if (oldSecret != null && oldSecret != newSecret) {
+            val previous = decodeMap(cfg.e2ePreviousSecrets)
+            val ofThread = listOf(oldSecret) + previous[key].orEmpty().split(SECRET_SEPARATOR)
+            cfg.e2ePreviousSecrets = encodeMap(
+                previous + (key to ofThread.filter { it.isNotEmpty() && it != newSecret }.distinct()
+                    .take(MAX_PREVIOUS_SECRETS).joinToString(SECRET_SEPARATOR))
+            )
+        }
+        cfg.e2eSharedSecrets = encodeMap(secrets + (key to newSecret))
+        cfg.e2eKeySetTimes = encodeMap(decodeMap(cfg.e2eKeySetTimes) + (key to keySetTimeSeconds.toString()))
+    }
+
+    /** The secret in use first, then those from before the key of the conversation changed. */
+    private fun getAllSecrets(context: Context, threadId: Long): List<ByteArray> {
+        val previous = decodeMap(context.config.e2ePreviousSecrets)[threadId.toString()].orEmpty()
+            .split(SECRET_SEPARATOR).filter { it.isNotEmpty() }.mapNotNull { decodeBase64(it) }
+        return listOfNotNull(getSharedSecret(context, threadId)) + previous
     }
 
     private fun getSharedSecret(context: Context, threadId: Long): ByteArray? {
-        val secrets = decodeSharedSecrets(context.config.e2eSharedSecrets)
+        val secrets = decodeMap(context.config.e2eSharedSecrets)
         val encoded = secrets[threadId.toString()] ?: return null
         return decodeBase64(encoded)
     }
@@ -662,45 +789,22 @@ object E2eManager {
         return runCatching { Base64.decode(data, Base64.NO_WRAP) }.getOrNull()
     }
 
-    private fun encodeSharedSecrets(secrets: Map<String, String>): String {
-        if (secrets.isEmpty()) {
+    private fun encodeMap(map: Map<String, String>): String {
+        if (map.isEmpty()) {
             return ""
         }
-        return org.fossify.messages.extensions.gson.gson.toJson(secrets)
+        return org.fossify.messages.extensions.gson.gson.toJson(map)
     }
 
-    private fun decodeSharedSecrets(data: String): Map<String, String> {
+    private fun decodeMap(data: String): Map<String, String> {
         if (data.isBlank()) {
             return emptyMap()
         }
         val type = object : com.google.gson.reflect.TypeToken<Map<String, String>>() {}.type
         return org.fossify.messages.extensions.gson.gson.fromJson(data, type) ?: emptyMap()
-    }
-
-    private fun setKeySetTimeSeconds(context: Context, threadId: Long, timeSeconds: Long) {
-        val cfg = context.config
-        val times = decodeKeySetTimes(cfg.e2eKeySetTimes).toMutableMap()
-        times[threadId.toString()] = timeSeconds.toString()
-        cfg.e2eKeySetTimes = encodeKeySetTimes(times)
     }
 
     private fun getKeySetTimeSeconds(context: Context, threadId: Long): Long? {
-        val times = decodeKeySetTimes(context.config.e2eKeySetTimes)
-        return times[threadId.toString()]?.toLongOrNull()
-    }
-
-    private fun encodeKeySetTimes(times: Map<String, String>): String {
-        if (times.isEmpty()) {
-            return ""
-        }
-        return org.fossify.messages.extensions.gson.gson.toJson(times)
-    }
-
-    private fun decodeKeySetTimes(data: String): Map<String, String> {
-        if (data.isBlank()) {
-            return emptyMap()
-        }
-        val type = object : com.google.gson.reflect.TypeToken<Map<String, String>>() {}.type
-        return org.fossify.messages.extensions.gson.gson.fromJson(data, type) ?: emptyMap()
+        return decodeMap(context.config.e2eKeySetTimes)[threadId.toString()]?.toLongOrNull()
     }
 }

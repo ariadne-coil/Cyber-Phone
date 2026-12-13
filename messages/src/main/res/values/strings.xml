@@ -50,6 +50,12 @@
     <string name="mesh_address_exchange">Exchange mesh address</string>
     <string name="mesh_address_exchange_sent">Mesh address sent.</string>
     <string name="mesh_address_exchange_message">Mesh address exchange</string>
+    <string name="mesh_new_address_notice">New mesh address. Open the conversation to check it.</string>
+    <string name="mesh_new_address_title">New mesh address</string>
+    <!-- 1: name of the contact, 2: mesh address -->
+    <string name="mesh_new_address_message">%1$s sent a new mesh address. That is normal after reinstalling Cyber Phone or changing phones. But the sender of a text can be faked.\n\nCall %1$s and compare it with the mesh address in their app under Cyber Features:\n\n%2$s\n\nUntil you decide, the old address stays in use.</string>
+    <string name="mesh_use_new_address">Use new address</string>
+    <string name="mesh_keep_old_address">Keep old address</string>
     <string name="mesh_start_chat">Start mesh chat</string>
     <string name="share_identity_vcard">Share identity vCard</string>
     <string name="identity_vcard_attached">Identity vCard attached.</string>
@@ -177,6 +183,14 @@
     <string name="e2e_import_failed">Invalid key backup.</string>
     <string name="e2e_edit_contact_key">Edit contact key</string>
     <string name="e2e_contact_key_saved">Contact key updated.</string>
+    <string name="e2e_invalid_key">This is not a valid key.</string>
+    <string name="e2e_security_code_label">Security code</string>
+    <string name="e2e_new_key_notice">New encryption key. Open the conversation to check it.</string>
+    <string name="e2e_new_key_title">New encryption key</string>
+    <!-- 1: name of the contact, 2: security code -->
+    <string name="e2e_new_key_message">%1$s sent a new encryption key. That is normal after reinstalling Cyber Phone or changing phones. But the sender of a text can be faked.\n\nCall %1$s and compare this security code with the one in their app under Cyber Features:\n\n%2$s\n\nUntil you decide, the old key stays in use. If you use the new key, your own key is sent to %1$s.</string>
+    <string name="e2e_use_new_key">Use new key</string>
+    <string name="e2e_keep_old_key">Keep old key</string>
     <string name="e2e_section_label">E2E keys</string>
     <string name="profile_section">Cyber Features</string>
     <string name="profile_contact_label">Your contact</string>

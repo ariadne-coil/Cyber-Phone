@@ -398,6 +398,30 @@
             <include layout="@layout/divider" />
 
             <RelativeLayout
+                android:id="@+id/manage_e2e_keys_security_code_holder"
+                style="@style/SettingsHolderTextViewStyle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content">
+
+                <org.fossify.commons.views.MyTextView
+                    android:id="@+id/manage_e2e_keys_security_code_label"
+                    style="@style/SettingsTextLabelStyle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/e2e_security_code_label" />
+
+                <org.fossify.commons.views.MyTextView
+                    android:id="@+id/manage_e2e_keys_security_code_value"
+                    style="@style/SettingsTextValueStyle"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_below="@+id/manage_e2e_keys_security_code_label" />
+
+            </RelativeLayout>
+
+            <include layout="@layout/divider" />
+
+            <RelativeLayout
                 android:id="@+id/manage_e2e_keys_private_holder"
                 style="@style/SettingsHolderTextViewStyle"
                 android:layout_width="match_parent"

@@ -1,10 +1,15 @@
 package org.fossify.messages.helpers
 
 import android.content.Context
+import android.content.res.Resources
 import android.util.Base64
 import org.fossify.mesh.rns.RnsHkdf
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -39,6 +44,82 @@ class E2eManagerTest {
         assertEquals("Old message", anna.use { E2eManager.getDisplayResult(context, 5, old, null).body })
     }
 
+    @Test
+    fun aDifferentKeyIsOnlyUsedAfterTheUserHasConfirmedIt() {
+        val ben = Phone(threadId = 12)
+        val stranger = Phone(threadId = 1)
+        val anna = Phone(threadId = 5)
+        anna.receiveKey(ben.publicKey)
+        ben.receiveKey(anna.publicKey)
+        stranger.receiveKey(anna.publicKey)
+
+        val fromBen = ben.use { E2eManager.encryptOutgoing(context, 12, "From Ben")!! }
+        val fromStranger = stranger.use { E2eManager.encryptOutgoing(context, 1, "With the new key")!! }
+        lateinit var beforeConfirmation: String
+        lateinit var afterConfirmation: String
+        anna.use {
+            // Anyone can send a text that seems to come from Ben's number.
+            assertEquals(E2eManager.KeyExchangeResult.NEEDS_CONFIRMATION, receive(5, stranger.publicKey))
+            assertEquals(stranger.publicKey, E2eManager.getUnconfirmedKey(context, 5)?.publicKey)
+            beforeConfirmation = E2eManager.encryptOutgoing(context, 5, "For Ben only")!!
+            assertNull(read(5, fromStranger))
+
+            assertTrue(E2eManager.useKey(context, 5, stranger.publicKey))
+            assertNull(E2eManager.getUnconfirmedKey(context, 5))
+            afterConfirmation = E2eManager.encryptOutgoing(context, 5, "For the new key")!!
+            assertEquals("With the new key", E2eManager.getDisplayResult(context, 5, fromStranger, null).body)
+            assertEquals("From Ben", E2eManager.getDisplayResult(context, 5, fromBen, 0).body)
+        }
+
+        assertEquals("For Ben only", ben.use { E2eManager.getDisplayResult(context, 12, beforeConfirmation, null).body })
+        assertNull(stranger.use { read(1, beforeConfirmation) })
+        assertEquals("For the new key", stranger.use { read(1, afterConfirmation) })
+    }
+
+    @Test
+    fun theSameKeyNeedsNoConfirmationAndADeclinedKeyIsForgotten() {
+        val ben = Phone(threadId = 12)
+        val stranger = Phone(threadId = 1)
+        val anna = Phone(threadId = 5)
+        anna.receiveKey(ben.publicKey)
+        anna.use {
+            assertEquals(E2eManager.KeyExchangeResult.ACCEPTED, receive(5, ben.publicKey))
+            assertNull(E2eManager.getUnconfirmedKey(context, 5))
+            receive(5, stranger.publicKey)
+            E2eManager.discardUnconfirmedKey(context, 5)
+            assertNull(E2eManager.getUnconfirmedKey(context, 5))
+            assertFalse(E2eManager.useKey(context, 5, "not a key"))
+            assertTrue(E2eManager.hasSharedSecret(context, 5))
+        }
+    }
+
+    @Test
+    fun bothPhonesShowTheSameSecurityCode() {
+        val ben = Phone(threadId = 12).publicKey
+        val stranger = Phone(threadId = 1).publicKey
+        val code = E2eManager.getSecurityCode(ben)!!
+        assertTrue(code, code.matches(Regex("\\d{5}( \\d{5}){5}")))
+        assertEquals(code, E2eManager.getSecurityCode(" $ben\n".trim()))
+        assertNotEquals(code, E2eManager.getSecurityCode(stranger))
+        assertNull(E2eManager.getSecurityCode("not a key"))
+    }
+
+    /** @return null when the message cannot be decrypted, the text for that is not available in unit tests */
+    private fun read(threadId: Long, message: String): String? = try {
+        E2eManager.getDisplayResult(context, threadId, message, null).body
+    } catch (_: Resources.NotFoundException) {
+        null
+    }
+
+    private fun receive(threadId: Long, publicKey: String) = E2eManager.handleIncomingKeyExchange(
+        context = context,
+        threadId = threadId,
+        address = "5551234",
+        text = E2E_KEY_MESSAGE_PREFIX + publicKey,
+        receivedAtMillis = 0,
+        subscriptionId = -1,
+    )
+
     private fun encryptLikeVersion070(threadId: Long, text: String): String {
         fun call(name: String, vararg args: Any): Any {
             val types = args.map { if (it is Long) Long::class.javaPrimitiveType!! else if (it is Context) Context::class.java else it.javaClass }
@@ -68,14 +149,8 @@ class E2eManagerTest {
         fun <T> use(block: () -> T): T {
             E2eManager.importBackupData(context, backup)
             E2eManager.markKeySent(context, threadId)
-            E2eManager.handleIncomingKeyExchange(
-                context = context,
-                threadId = threadId,
-                address = "5551234",
-                text = E2E_KEY_MESSAGE_PREFIX + peerKey,
-                receivedAtMillis = 0,
-                subscriptionId = -1,
-            )
+            E2eManager.discardUnconfirmedKey(context, threadId)
+            receive(threadId, peerKey)
             return block()
         }
     }

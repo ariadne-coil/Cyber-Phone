@@ -23,7 +23,6 @@ import org.fossify.messages.extensions.shouldUnarchive
 import org.fossify.messages.extensions.showReceivedMessageNotification
 import org.fossify.messages.extensions.updateConversationArchivedStatus
 import org.fossify.messages.helpers.E2eManager
-import org.fossify.messages.helpers.MeshDiscoveryManager
 import org.fossify.messages.helpers.MessageCategorizer
 import org.fossify.messages.helpers.ReactionHelper
 import org.fossify.messages.helpers.refreshConversations
@@ -85,14 +84,6 @@ class MmsReceiver : MmsReceivedReceiver() {
 
         val displayResult = E2eManager.getDisplayResult(context, mms.threadId, mms.body, mms.date.toLong())
         val displayBody = displayResult.body
-        MeshDiscoveryManager.handleIncomingMeshAddress(
-            context = context,
-            address = address,
-            threadId = mms.threadId,
-            text = mms.body,
-            subscriptionId = -1,
-            allowAutoReply = true
-        )
         val tapback = ReactionHelper.parseTapback(displayBody)
         val tapbackTarget = tapback?.let {
             ReactionHelper.findTargetMessage(context.getMessages(mms.threadId), it, preferReceived = false)
