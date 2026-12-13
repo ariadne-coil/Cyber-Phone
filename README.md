@@ -46,7 +46,7 @@ The Regime and the Market flood your bandwidth with noise. Cyber Phone creates a
 
 3. Cryptographic Autonomy
 
-*   E2E SMS Encryption: Local key generation and exchange. Keys are stored in your contact list, editable by you
+*   E2E SMS Encryption: Local key generation and exchange. Keys are stored in your contact list, editable by you. Attachments are encrypted too, and a changed key needs your confirmation
 
 4. Post-Infrastructure Resilience
 This is the core of the **Protocol.**
