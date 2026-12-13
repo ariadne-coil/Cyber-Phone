@@ -140,6 +140,28 @@ class E2eManagerTest {
         assertThrows(Exception::class.java) { E2eManager.encryptAttachment(context, 987, content) }
     }
 
+    @Test
+    fun theKeyBackupNeedsThePassphrase() {
+        val anna = Phone(threadId = 5)
+        val backupData = anna.use { E2eManager.buildBackupData(context) }
+        val privateKey = anna.use { E2eManager.getPrivateKeyBase64(context) }
+        val file = E2eKeyBackup.encrypt(backupData, "correct horse \u00fc".toCharArray())
+        assertTrue(E2eKeyBackup.isEncrypted(file))
+        assertFalse(file.contains(privateKey))
+        assertFalse(E2eManager.importBackupData(context, file))
+        assertNull(E2eKeyBackup.decrypt(file, "wrong horse".toCharArray()))
+        assertNull(E2eKeyBackup.decrypt(file.replace("data=", "data=AAAA"), "correct horse \u00fc".toCharArray()))
+
+        Phone(threadId = 1) // another key is in use now
+        val restored = E2eKeyBackup.decrypt(file.replace("\n", "\r\n"), "correct horse \u00fc".toCharArray())!!
+        assertTrue(E2eManager.importBackupData(context, restored))
+        assertEquals(anna.publicKey, E2eManager.getPublicKeyBase64(context))
+
+        // Files from versions up to 0.7.0
+        assertFalse(E2eKeyBackup.isEncrypted(backupData))
+        assertTrue(E2eManager.importBackupData(context, backupData))
+    }
+
     /** @return null when the message cannot be decrypted, the text for that is not available in unit tests */
     private fun read(threadId: Long, message: String): String? = try {
         E2eManager.getDisplayResult(context, threadId, message, null).body

@@ -192,6 +192,15 @@
     <string name="e2e_use_new_key">Use new key</string>
     <string name="e2e_keep_old_key">Keep old key</string>
     <string name="e2e_attachment_decrypt_failed">Encrypted attachment (unable to decrypt)</string>
+    <string name="e2e_backup_passphrase">Passphrase</string>
+    <string name="e2e_backup_passphrase_repeat">Repeat passphrase</string>
+    <string name="e2e_backup_passphrase_new">Choose a passphrase</string>
+    <string name="e2e_backup_passphrase_enter">Enter the passphrase</string>
+    <string name="e2e_backup_passphrase_note">The passphrase protects the backup file. Without it, the file cannot be restored.</string>
+    <string name="e2e_backup_passphrase_too_short">Use at least %d characters</string>
+    <string name="e2e_backup_passphrase_mismatch">The passphrases do not match</string>
+    <string name="e2e_backup_wrong_passphrase">Wrong passphrase or damaged file</string>
+    <string name="e2e_backup_failed">The key backup could not be saved.</string>
     <string name="e2e_section_label">E2E keys</string>
     <string name="profile_section">Cyber Features</string>
     <string name="profile_contact_label">Your contact</string>

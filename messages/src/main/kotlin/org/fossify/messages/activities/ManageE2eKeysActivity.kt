@@ -37,8 +37,10 @@ import org.fossify.commons.helpers.ensureBackgroundThread
 import org.fossify.commons.models.RadioItem
 import org.fossify.messages.R
 import org.fossify.messages.databinding.ActivityManageE2eKeysBinding
+import org.fossify.messages.dialogs.PassphraseDialog
 import org.fossify.messages.helpers.CyberIdentityPayload
 import org.fossify.messages.helpers.CyberIdentityQr
+import org.fossify.messages.helpers.E2eKeyBackup
 import org.fossify.messages.helpers.E2eManager
 import org.fossify.messages.helpers.JSON_MIME_TYPE
 import org.fossify.messages.helpers.MeshDiscoveryManager
@@ -59,8 +61,12 @@ class ManageE2eKeysActivity : SimpleActivity() {
     private val binding by viewBinding(ActivityManageE2eKeysBinding::inflate)
     private var pendingIdentity: CyberIdentityPayload? = null
 
+    /** The encrypted backup, while the user chooses where to save it. */
+    private var pendingKeyBackup: String? = null
+
     private companion object {
         const val MAX_E2E_BACKUP_IMPORT_BYTES = 256 * 1024
+        const val STATE_KEY_BACKUP = "pending_key_backup"
         const val PREFS_NAME = "Prefs"
         const val WALLET_SELECTED_FEDERATION_ID = "wallet_selected_federation_id"
         const val WALLET_LAST_LIGHTNING_ADDRESS = "wallet_last_lightning_address"
@@ -76,14 +82,19 @@ class ManageE2eKeysActivity : SimpleActivity() {
 
     private val createDocument =
         registerForActivityResult(ActivityResultContracts.CreateDocument(TXT_MIME_TYPE)) { uri ->
+            val backup = pendingKeyBackup
+            pendingKeyBackup = null
             if (uri == null) {
                 return@registerForActivityResult
             }
             try {
-                val data = E2eManager.buildBackupData(this)
-                contentResolver.openOutputStream(uri)?.use { stream ->
-                    stream.write(data.toByteArray(Charsets.UTF_8))
+                // "t" also removes the rest of a longer file that gets replaced, for example an old unprotected backup.
+                val stream = backup?.let { contentResolver.openOutputStream(uri, "wt") }
+                if (stream == null) {
+                    toast(R.string.e2e_backup_failed)
+                    return@registerForActivityResult
                 }
+                stream.use { it.write(backup.toByteArray(Charsets.UTF_8)) }
                 toast(R.string.e2e_backup_successful)
             } catch (e: Exception) {
                 showErrorToast(e)
@@ -97,11 +108,12 @@ class ManageE2eKeysActivity : SimpleActivity() {
             }
             try {
                 val content = readTextFromUriLimited(uri, MAX_E2E_BACKUP_IMPORT_BYTES).orEmpty()
-                if (E2eManager.importBackupData(this, content)) {
-                    refreshProfile()
-                    toast(R.string.e2e_import_successful)
+                if (E2eKeyBackup.isEncrypted(content)) {
+                    PassphraseDialog(this, isNew = false) { passphrase ->
+                        importEncryptedBackup(content, passphrase)
+                    }
                 } else {
-                    toast(R.string.e2e_import_failed)
+                    importBackup(content)
                 }
             } catch (e: Exception) {
                 showErrorToast(e)
@@ -218,6 +230,7 @@ class ManageE2eKeysActivity : SimpleActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(binding.root)
+        pendingKeyBackup = savedInstanceState?.getString(STATE_KEY_BACKUP)
         setupTopAppBar(binding.manageE2eKeysAppbar, NavigationIcon.Arrow)
         updateTextColors(binding.manageE2eKeysHolder)
         refreshProfile()
@@ -233,6 +246,11 @@ class ManageE2eKeysActivity : SimpleActivity() {
         val meshConfig = MeshConfig.newInstance(this)
         updateMeshRoutingUi(meshConfig)
         updateMeshStatus(meshConfig)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_KEY_BACKUP, pendingKeyBackup)
     }
 
     override fun onNewIntent(intent: Intent?) {
@@ -282,7 +300,7 @@ class ManageE2eKeysActivity : SimpleActivity() {
             }
         }
         binding.manageE2eKeysBackupHolder.setOnClickListener {
-            createDocument.launch("cyber_phone_e2e_keys.txt")
+            PassphraseDialog(this, isNew = true) { createKeyBackup(it) }
         }
         binding.manageE2eKeysImportHolder.setOnClickListener {
             openDocument.launch(arrayOf(TXT_MIME_TYPE, JSON_MIME_TYPE, "text/plain"))
@@ -293,6 +311,43 @@ class ManageE2eKeysActivity : SimpleActivity() {
                 refreshProfile()
                 toast(R.string.e2e_keys_regenerated)
             }
+        }
+    }
+
+    private fun createKeyBackup(passphrase: CharArray) {
+        val backupData = E2eManager.buildBackupData(this)
+        ensureBackgroundThread {
+            val backup = E2eKeyBackup.encrypt(backupData, passphrase)
+            passphrase.fill('\u0000')
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    pendingKeyBackup = backup
+                    createDocument.launch("cyber_phone_e2e_keys.txt")
+                }
+            }
+        }
+    }
+
+    private fun importEncryptedBackup(content: String, passphrase: CharArray) {
+        ensureBackgroundThread {
+            val backupData = E2eKeyBackup.decrypt(content, passphrase)
+            passphrase.fill('\u0000')
+            runOnUiThread {
+                if (backupData == null) {
+                    toast(R.string.e2e_backup_wrong_passphrase)
+                } else {
+                    importBackup(backupData)
+                }
+            }
+        }
+    }
+
+    private fun importBackup(backupData: String) {
+        if (E2eManager.importBackupData(this, backupData)) {
+            refreshProfile()
+            toast(R.string.e2e_import_successful)
+        } else {
+            toast(R.string.e2e_import_failed)
         }
     }
 
