@@ -432,6 +432,7 @@ class ThreadActivity : SimpleActivity() {
             it.rawId > 0 || it.contactId > 0
         } == true
         val hasSharedSecret = E2eManager.hasSharedSecret(this, threadId)
+        val isThreadEncrypted = E2eManager.isThreadEncrypted(this, threadId)
         binding.threadToolbar.menu.apply {
             findItem(R.id.delete).isVisible = threadItems.isNotEmpty()
             findItem(R.id.restore).isVisible = threadItems.isNotEmpty() && isRecycleBin
@@ -459,9 +460,9 @@ class ThreadActivity : SimpleActivity() {
 
             findItem(R.id.exchange_keys).isVisible = canUseE2e
             findItem(R.id.encrypt_messages).isVisible = canUseE2e
-            findItem(R.id.encrypt_messages).isEnabled = hasSharedSecret
-            findItem(R.id.encrypt_messages).isChecked =
-                hasSharedSecret && E2eManager.isThreadEncrypted(this@ThreadActivity, threadId)
+            // Without a key nothing is sent in an encrypted conversation, so turning encryption off has to stay possible.
+            findItem(R.id.encrypt_messages).isEnabled = hasSharedSecret || isThreadEncrypted
+            findItem(R.id.encrypt_messages).isChecked = isThreadEncrypted
             findItem(R.id.edit_contact_key).isVisible = canEditContactKey
             findItem(R.id.exchange_mesh_address).isVisible = canUseMeshDiscovery
             findItem(R.id.start_mesh_chat).isVisible = canUseMeshDiscovery && !meshAddress.isNullOrBlank()
@@ -867,11 +868,11 @@ class ThreadActivity : SimpleActivity() {
     }
 
     private fun toggleEncryption(menuItem: MenuItem) {
-        if (!E2eManager.hasSharedSecret(this, threadId)) {
+        val enable = !menuItem.isChecked
+        if (enable && !E2eManager.hasSharedSecret(this, threadId)) {
             toast(R.string.e2e_no_shared_key)
             return
         }
-        val enable = !menuItem.isChecked
         E2eManager.setThreadEncrypted(this, threadId, enable)
         menuItem.isChecked = enable
         toast(if (enable) R.string.e2e_encryption_enabled else R.string.e2e_encryption_disabled)

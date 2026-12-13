@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.res.Resources
 import android.util.Base64
 import org.fossify.mesh.rns.RnsHkdf
+import org.fossify.messages.extensions.config
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -162,6 +163,84 @@ class E2eManagerTest {
         assertTrue(E2eManager.importBackupData(context, backupData))
     }
 
+    @Test
+    fun importingAKeyBackupKeepsConversationsEncrypted() {
+        val anna = Phone(threadId = 5)
+        val ben = Phone(threadId = 12)
+        val stranger = Phone(threadId = 1)
+        anna.receiveKey(ben.publicKey)
+        ben.receiveKey(anna.publicKey)
+        val fromBen = ben.use { E2eManager.encryptOutgoing(context, 12, "From Ben")!! }
+        val backupOfAnna = anna.use { E2eManager.buildBackupData(context) }
+        val otherBackup = stranger.use { E2eManager.buildBackupData(context) }
+
+        val sentAfterImport = anna.use {
+            // The same key changes nothing.
+            assertTrue(E2eManager.importBackupData(context, backupOfAnna))
+            assertTrue(E2eManager.isThreadEncrypted(context, 5))
+            assertTrue(E2eManager.isKeySent(context, 5))
+
+            assertTrue(E2eManager.importBackupData(context, otherBackup))
+            assertEquals(stranger.publicKey, E2eManager.getPublicKeyBase64(context))
+            assertTrue(E2eManager.isThreadEncrypted(context, 5))
+            assertFalse(E2eManager.isKeySent(context, 5))
+            assertFalse(E2eManager.isMissingKeyFor(context, 5, "Hello"))
+            assertEquals("From Ben", read(5, fromBen))
+            E2eManager.encryptOutgoing(context, 5, "After the import")!!
+        }
+        // Ben only knows the key that Anna used before.
+        assertEquals("After the import", ben.use { read(12, sentAfterImport) })
+    }
+
+    @Test
+    fun afterAnImportTheKnownKeyOfTheOtherPersonNeedsNoConfirmation() {
+        val anna = Phone(threadId = 5)
+        val ben = Phone(threadId = 12)
+        val stranger = Phone(threadId = 1)
+        anna.receiveKey(ben.publicKey)
+        val otherBackup = stranger.use { E2eManager.buildBackupData(context) }
+        val sent = anna.use {
+            E2eManager.importBackupData(context, otherBackup)
+            E2eManager.markKeySent(context, 5)
+            assertEquals(E2eManager.KeyExchangeResult.ACCEPTED, receive(5, ben.publicKey))
+            assertEquals(E2eManager.KeyExchangeResult.NEEDS_CONFIRMATION, receive(5, anna.publicKey))
+            E2eManager.encryptOutgoing(context, 5, "With the imported key")!!
+        }
+        ben.receiveKey(stranger.publicKey)
+        assertEquals("With the imported key", ben.use { read(12, sent) })
+    }
+
+    @Test
+    fun anImportedKeyReplacesASecretThatTheOtherPersonDoesNotKnow() {
+        val anna = Phone(threadId = 5)
+        val ben = Phone(threadId = 12)
+        val stranger = Phone(threadId = 1)
+        anna.receiveKey(ben.publicKey)
+        val otherBackup = stranger.use { E2eManager.buildBackupData(context) }
+        anna.use {
+            val old = E2eManager.encryptOutgoing(context, 5, "Old message")!!
+            E2eManager.setThreadEncrypted(context, 5, false)
+            context.config.e2eKeySentThreads = emptySet()
+            E2eManager.importBackupData(context, otherBackup)
+            assertFalse(E2eManager.hasSharedSecret(context, 5))
+            assertEquals("Old message", read(5, old))
+        }
+    }
+
+    @Test
+    fun theKeyInUseIsRecognizedInConversationsFromVersion070() {
+        val anna = Phone(threadId = 5)
+        val ben = Phone(threadId = 12)
+        val stranger = Phone(threadId = 1)
+        anna.receiveKey(ben.publicKey)
+        anna.use {
+            context.config.e2eKeysInUse = ""
+            assertEquals(E2eManager.KeyExchangeResult.ACCEPTED, receive(5, ben.publicKey))
+            context.config.e2eKeysInUse = ""
+            assertEquals(E2eManager.KeyExchangeResult.NEEDS_CONFIRMATION, receive(5, stranger.publicKey))
+        }
+    }
+
     /** @return null when the message cannot be decrypted, the text for that is not available in unit tests */
     private fun read(threadId: Long, message: String): String? = try {
         E2eManager.getDisplayResult(context, threadId, message, null).body
@@ -205,6 +284,7 @@ class E2eManagerTest {
         }
 
         fun <T> use(block: () -> T): T {
+            E2eManager.regenerateKeyPair(context) // forgets the conversations of the other phone
             E2eManager.importBackupData(context, backup)
             E2eManager.markKeySent(context, threadId)
             E2eManager.discardUnconfirmedKey(context, threadId)

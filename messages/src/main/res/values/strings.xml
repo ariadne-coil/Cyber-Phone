@@ -179,7 +179,7 @@
     <string name="e2e_backup_successful">Key backup saved.</string>
     <string name="e2e_keys_regenerated">Keys regenerated.</string>
     <string name="e2e_import_keys">Import keys from file</string>
-    <string name="e2e_import_successful">Keys imported.</string>
+    <string name="e2e_import_successful">Keys imported. Encrypted conversations stay encrypted.</string>
     <string name="e2e_import_failed">Invalid key backup.</string>
     <string name="e2e_edit_contact_key">Edit contact key</string>
     <string name="e2e_contact_key_saved">Contact key updated.</string>

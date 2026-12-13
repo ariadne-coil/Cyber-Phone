@@ -246,6 +246,11 @@ class Config(context: Context) : BaseConfig(context) {
         get() = prefs.getString(E2E_UNCONFIRMED_KEYS, "") ?: ""
         set(value) = prefs.edit().putString(E2E_UNCONFIRMED_KEYS, value).apply()
 
+    /** The key of the other person that a conversation uses, by thread id. Empty when it is not known. */
+    var e2eKeysInUse: String
+        get() = prefs.getString(E2E_KEYS_IN_USE, "") ?: ""
+        set(value) = prefs.edit().putString(E2E_KEYS_IN_USE, value).apply()
+
     /** Changed mesh addresses that the user has not confirmed yet, by thread id. */
     var meshUnconfirmedAddresses: String
         get() = prefs.getString(MESH_UNCONFIRMED_ADDRESSES, "") ?: ""

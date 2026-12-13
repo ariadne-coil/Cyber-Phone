@@ -75,6 +75,7 @@ object E2eManager {
         cfg.e2eEncryptedThreads = emptySet()
         cfg.e2eKeySentThreads = emptySet()
         cfg.e2eKeySetTimes = ""
+        cfg.e2eKeysInUse = ""
     }
 
     fun getPublicKeyBase64(context: Context): String {
@@ -96,6 +97,10 @@ object E2eManager {
         }
     }
 
+    /**
+     * Encrypted conversations go on with the secret that both phones already share, because the other phone may only
+     * know the key that was used so far. The imported key takes effect with the next key exchange.
+     */
     fun importBackupData(context: Context, data: String): Boolean {
         val lines = data.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
         if (lines.isEmpty() || lines.first() != "cyber_phone_e2e_key_backup_v1") {
@@ -115,9 +120,21 @@ object E2eManager {
         }
 
         val cfg = context.config
+        if (isSameKey(publicKey, cfg.e2ePublicKey)) {
+            return true
+        }
         cfg.e2ePublicKey = publicKey
         cfg.e2ePrivateKey = privateKey
-        forgetConversationKeys(cfg)
+
+        val (shared, unused) = decodeMap(cfg.e2eSharedSecrets).entries.partition { (threadId, _) ->
+            threadId in cfg.e2eEncryptedThreads || threadId in cfg.e2eKeySentThreads
+        }
+        // These only came from the key in the contact. Opening the conversation derives them again with the new key.
+        unused.forEach { (threadId, secret) -> keepForOldMessages(cfg, threadId, secret) }
+        cfg.e2eSharedSecrets = encodeMap(shared.associate { it.toPair() })
+        val keysInUse = decodeMap(cfg.e2eKeysInUse)
+        cfg.e2eKeysInUse = encodeMap(shared.associate { it.key to keysInUse[it.key].orEmpty() })
+        cfg.e2eKeySentThreads = emptySet()
         return true
     }
 
@@ -149,18 +166,18 @@ object E2eManager {
     ): KeyExchangeResult {
         val publicKeyBase64 = extractKeyFromMessage(text) ?: return KeyExchangeResult.NONE
         val secret = deriveSharedSecret(context, publicKeyBase64) ?: return KeyExchangeResult.NONE
-        val knownSecrets = listOfNotNull(
-            getSharedSecret(context, threadId),
-            getContactPublicKeyForAddress(context, address)?.let { deriveSharedSecret(context, it) }
-        )
-        if (knownSecrets.any { !it.contentEquals(secret) }) {
+        val contactKey = getContactPublicKeyForAddress(context, address)?.takeIf { decodePublicKey(it) != null }
+        val differsFromContact = contactKey != null && !isSameKey(contactKey, publicKeyBase64)
+        if (!isKeyInUse(context, threadId, publicKeyBase64) && (differsFromContact || hasSharedSecret(context, threadId))) {
             setUnconfirmedKey(context, threadId, UnconfirmedKey(publicKeyBase64, receivedAtMillis / 1000L))
             return KeyExchangeResult.NEEDS_CONFIRMATION
         }
 
-        storeSharedSecret(context, threadId, secret, receivedAtMillis / 1000L)
+        storeSharedSecret(context, threadId, publicKeyBase64, secret, receivedAtMillis / 1000L)
         setThreadEncrypted(context, threadId, true)
-        storeContactPublicKeyForAddress(context, address, publicKeyBase64)
+        if (!differsFromContact) {
+            storeContactPublicKeyForAddress(context, address, publicKeyBase64)
+        }
 
         if (!isKeySent(context, threadId)) {
             markKeySent(context, threadId)
@@ -205,7 +222,7 @@ object E2eManager {
         validFromSeconds: Long = System.currentTimeMillis() / 1000L,
     ): Boolean {
         val secret = deriveSharedSecret(context, publicKey) ?: return false
-        storeSharedSecret(context, threadId, secret, validFromSeconds)
+        storeSharedSecret(context, threadId, publicKey, secret, validFromSeconds)
         setThreadEncrypted(context, threadId, true)
         discardUnconfirmedKey(context, threadId)
         return true
@@ -222,6 +239,22 @@ object E2eManager {
                 useKey(context, threadId, publicKey)
             }
         }
+    }
+
+    private fun isKeyInUse(context: Context, threadId: Long, publicKey: String): Boolean {
+        val secret = getSharedSecret(context, threadId) ?: return false
+        val keyInUse = decodeMap(context.config.e2eKeysInUse)[threadId.toString()]
+        return if (keyInUse != null) {
+            isSameKey(keyInUse, publicKey)
+        } else {
+            // Versions up to 0.7.0 did not store the key.
+            deriveSharedSecret(context, publicKey)?.contentEquals(secret) == true
+        }
+    }
+
+    private fun isSameKey(first: String, second: String): Boolean {
+        val key = decodePublicKey(first)?.encoded ?: return false
+        return decodePublicKey(second)?.encoded?.contentEquals(key) == true
     }
 
     /** A short form of a key that two people can compare, for example on the phone. */
@@ -383,7 +416,7 @@ object E2eManager {
         }
         val publicKey = getContactPublicKey(context, contact) ?: return false
         val secret = deriveSharedSecret(context, publicKey) ?: return false
-        storeSharedSecret(context, threadId, secret, System.currentTimeMillis() / 1000L)
+        storeSharedSecret(context, threadId, publicKey, secret, System.currentTimeMillis() / 1000L)
         return true
     }
 
@@ -393,6 +426,7 @@ object E2eManager {
         cfg.e2eSharedSecrets = encodeMap(decodeMap(cfg.e2eSharedSecrets) - key)
         cfg.e2ePreviousSecrets = encodeMap(decodeMap(cfg.e2ePreviousSecrets) - key)
         cfg.e2eKeySetTimes = encodeMap(decodeMap(cfg.e2eKeySetTimes) - key)
+        cfg.e2eKeysInUse = encodeMap(decodeMap(cfg.e2eKeysInUse) - key)
         discardUnconfirmedKey(context, threadId)
     }
 
@@ -685,6 +719,7 @@ object E2eManager {
     private fun storeSharedSecret(
         context: Context,
         threadId: Long,
+        publicKey: String,
         secret: ByteArray,
         keySetTimeSeconds: Long
     ) {
@@ -694,15 +729,20 @@ object E2eManager {
         val secrets = decodeMap(cfg.e2eSharedSecrets)
         val oldSecret = secrets[key]
         if (oldSecret != null && oldSecret != newSecret) {
-            val previous = decodeMap(cfg.e2ePreviousSecrets)
-            val ofThread = listOf(oldSecret) + previous[key].orEmpty().split(SECRET_SEPARATOR)
-            cfg.e2ePreviousSecrets = encodeMap(
-                previous + (key to ofThread.filter { it.isNotEmpty() && it != newSecret }.distinct()
-                    .take(MAX_PREVIOUS_SECRETS).joinToString(SECRET_SEPARATOR))
-            )
+            keepForOldMessages(cfg, key, oldSecret, newSecret)
         }
         cfg.e2eSharedSecrets = encodeMap(secrets + (key to newSecret))
         cfg.e2eKeySetTimes = encodeMap(decodeMap(cfg.e2eKeySetTimes) + (key to keySetTimeSeconds.toString()))
+        cfg.e2eKeysInUse = encodeMap(decodeMap(cfg.e2eKeysInUse) + (key to publicKey.trim()))
+    }
+
+    private fun keepForOldMessages(cfg: Config, key: String, oldSecret: String, newSecret: String? = null) {
+        val previous = decodeMap(cfg.e2ePreviousSecrets)
+        val ofThread = listOf(oldSecret) + previous[key].orEmpty().split(SECRET_SEPARATOR)
+        cfg.e2ePreviousSecrets = encodeMap(
+            previous + (key to ofThread.filter { it.isNotEmpty() && it != newSecret }.distinct()
+                .take(MAX_PREVIOUS_SECRETS).joinToString(SECRET_SEPARATOR))
+        )
     }
 
     /** The secret in use first, then those from before the key of the conversation changed. */
