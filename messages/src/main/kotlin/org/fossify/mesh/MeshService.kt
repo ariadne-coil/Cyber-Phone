@@ -28,7 +28,9 @@ import org.fossify.messages.R
 import org.fossify.mesh.MeshConfig
 import org.fossify.mesh.call.MeshCallRouter
 import org.fossify.mesh.lxmf.LxmfRouter
+import org.fossify.mesh.rns.RnsAnnounce
 import org.fossify.mesh.rns.RnsNode
+import org.fossify.mesh.rns.RnsPacket
 import org.fossify.mesh.rns.RnsUdpInterface
 import org.fossify.mesh.wifidirect.MeshWifiDirectController
 import org.fossify.mesh.wifidirect.MeshWifiDirectState
@@ -42,7 +44,10 @@ class MeshService : Service() {
     companion object {
         const val ACTION_START = "org.fossify.mesh.action.START"
         const val ACTION_STOP = "org.fossify.mesh.action.STOP"
-        private const val CHANNEL_ID = "mesh_service"
+        private const val CHANNEL_ID = "mesh_network"
+
+        // Used until v0.7.1. Android listed it under silent notifications, and an app can't raise that later.
+        private const val OLD_CHANNEL_ID = "mesh_service"
         private const val NOTIFICATION_ID = 1401
         private const val TAG = "MeshService"
         private const val STATUS_UPDATE_INTERVAL_MS = 30_000L
@@ -80,8 +85,20 @@ class MeshService : Service() {
     private val statusHandler = Handler(Looper.getMainLooper())
     private val statusUpdater = object : Runnable {
         override fun run() {
+            if (RnsNode.getNearbyPhoneCount() == 0) {
+                RnsNode.askForPhones()
+            }
             updateNotification()
             statusHandler.postDelayed(this, STATUS_UPDATE_INTERVAL_MS)
+        }
+    }
+    private var shownStatus = ""
+    private val announceListener: (RnsAnnounce, RnsPacket) -> Unit = { _, _ ->
+        // Show a new phone at once.
+        statusHandler.post {
+            if (isRunning && MeshManager.getStatusText(this) != shownStatus) {
+                updateNotification()
+            }
         }
     }
     private var multicastLock: WifiManager.MulticastLock? = null
@@ -99,7 +116,7 @@ class MeshService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
-                MeshConfig.newInstance(this).meshAlwaysOnEnabled = false
+                MeshConfig.newInstance(this).meshMode = MeshMode.STANDARD_ONLY.id
                 statusHandler.removeCallbacks(statusUpdater)
                 RnsNode.stop()
                 stopSelf()
@@ -130,10 +147,13 @@ class MeshService : Service() {
             MeshIdentityStore.getOrCreate(this)
             val routingEnabled = MeshConfig.newInstance(this).meshRoutingEnabled
             val networkConfig = buildNetworkConfig()
+            RnsNode.removeAnnounceListener(announceListener)
+            RnsNode.addAnnounceListener(announceListener)
             RnsNode.start(this, routingEnabled, networkConfig)
             LxmfRouter.start(this)
             LxmfRouter.addListener(lxmfListener)
             RnsNode.announceAll()
+            RnsNode.askForPhones()
             MeshCallRouter.start(this)
             startWifiDirect()
             startBle()
@@ -151,6 +171,7 @@ class MeshService : Service() {
 
     override fun onDestroy() {
         isRunning = false
+        RnsNode.removeAnnounceListener(announceListener)
         LxmfRouter.removeListener(lxmfListener)
         LxmfRouter.stop()
         MeshCallRouter.stop()
@@ -158,7 +179,7 @@ class MeshService : Service() {
         stopBle()
         stopWifiAware()
         RnsNode.stop()
-        statusHandler.removeCallbacks(statusUpdater)
+        statusHandler.removeCallbacksAndMessages(null)
         releaseMulticastLock()
         stopForeground(STOP_FOREGROUND_REMOVE)
         foregroundStarted = false
@@ -170,7 +191,8 @@ class MeshService : Service() {
         ensureNotificationChannel()
         val inCall = callAudioActive
         val title = getString(if (inCall) R.string.mesh_call_active else R.string.mesh_service_title)
-        val statusText = if (inCall) getString(R.string.mesh_call_return) else buildStatusText()
+        shownStatus = MeshManager.getStatusText(this)
+        val statusText = if (inCall) getString(R.string.mesh_call_return) else shownStatus
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         val openIntent = if (inCall) {
             // The call screen lives in the app module.
@@ -191,8 +213,9 @@ class MeshService : Service() {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .addAction(R.drawable.ic_launcher_monochrome, getString(R.string.mesh_service_stop), stopPendingIntent)
             .build()
     }
@@ -282,17 +305,6 @@ class MeshService : Service() {
         return true
     }
 
-    private fun buildStatusText(): String {
-        val neighbors = RnsNode.getDirectNeighborCount()
-        val routingEnabled = MeshConfig.newInstance(this).meshRoutingEnabled
-        val routingStatus = if (routingEnabled && RnsNode.hasRecentRoutingActivity()) {
-            getString(R.string.mesh_routing_in_use)
-        } else {
-            getString(R.string.mesh_routing_idle)
-        }
-        return getString(R.string.mesh_service_status, neighbors, routingStatus)
-    }
-
     private fun buildNetworkConfig(): RnsNetworkConfig? {
         val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
         val dhcp = wifi.dhcpInfo ?: return null
@@ -357,12 +369,19 @@ class MeshService : Service() {
                 return
             }
 
+            val wasBlocked = manager.getNotificationChannel(OLD_CHANNEL_ID)?.importance == NotificationManager.IMPORTANCE_NONE
             val channel = NotificationChannel(
                 CHANNEL_ID,
                 getString(R.string.mesh_service_channel_name),
-                NotificationManager.IMPORTANCE_LOW
-            )
+                if (wasBlocked) NotificationManager.IMPORTANCE_NONE else NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                // Easy to see, but without a sound.
+                setSound(null, null)
+                enableVibration(false)
+                setShowBadge(false)
+            }
             manager.createNotificationChannel(channel)
+            manager.deleteNotificationChannel(OLD_CHANNEL_ID)
         }
     }
 

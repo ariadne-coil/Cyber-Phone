@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.7.2 (2026-12-16)
+- Mesh: the "Always-on mesh networking" switch is gone. The mesh network is now on as long as a mesh mode is selected, so messages and calls can always reach you. It also comes back after you restart the phone. "Standard" turns it off. Before, a phone with the switch off could not receive anything over mesh, although a mesh mode was selected. If your switch was off, the update selects "Standard".
+- Mesh: before the mesh network starts, the app explains that it keeps running in the background and asks you. Before, choosing a mesh mode started it without asking.
+- Mesh: the notification is no longer hidden among the silent ones. It says in plain words how many phones are nearby, and "Stop mesh" selects "Standard" and so turns the mesh network off.
+- Mesh: on Wi-Fi, a phone that turns the mesh network on finds nearby phones within seconds. Before, it could take minutes.
+- Mesh: calls and large messages also work after the other phone has restarted its mesh network. Before, the answer could get lost on the old connection.
+
 ## v0.7.1 (2026-12-13)
 - Wallet: stays completely idle until you open it. Before, the app asked a price server every hour and downloaded Fedi's federation list every day, also for people who never use the wallet. Amounts in dollars are hidden when the last known price is older than a day.
 - Wallet: the app stays open when Android stops the wallet engine, for example because memory is low.

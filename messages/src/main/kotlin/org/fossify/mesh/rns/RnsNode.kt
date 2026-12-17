@@ -30,9 +30,19 @@ object RnsNode {
     private const val DIRECT_NEIGHBOR_TIMEOUT_MS = 5 * 60 * 1000L
     private const val ROUTING_ACTIVITY_WINDOW_MS = 2 * 60 * 1000L
     private const val ANNOUNCE_INTERVAL_MS = 10 * 60 * 1000L
+
+    // Phones announce themselves once per interval, so a shorter time would lose them in between.
+    private const val NEARBY_PHONE_TIMEOUT_MS = ANNOUNCE_INTERVAL_MS + 60 * 1000L
+
+    // A path request for this address asks all phones in reach to announce themselves. Others ignore it.
+    private val EVERYONE = ByteArray(RnsConstants.TRUNCATED_HASH_LENGTH_BITS / 8)
+
+    // Phones that are asked at the same time should not all answer at once.
+    private val ANSWER_DELAY_MS = 200L..1_500L
     private const val PATH_REQUEST_MIN_INTERVAL_MS = 5_000L
     private const val PATH_REQUEST_MIN_INTERVAL_FLOOR_MS = 500L
     private const val ACTIVE_LINK_INBOUND_FRESHNESS_MS = 10_000L
+    private const val SILENT_LINK_TIMEOUT_MS = 10 * 60 * 1000L
     private const val PATH_REQUEST_TAG_LIMIT = 32_000
     private const val PATH_REQUEST_APP = "rnstransport"
 
@@ -101,6 +111,10 @@ object RnsNode {
 
     private val announceScheduler = Executors.newSingleThreadScheduledExecutor()
     private var announceFuture: ScheduledFuture<*>? = null
+    private val answerPending = AtomicBooleanState()
+
+    /** When each phone in direct reach was last heard, by its public key. */
+    private val heardPhones = ConcurrentHashMap<String, Long>()
 
     private val unicastProbeScheduler = Executors.newSingleThreadScheduledExecutor()
     private var unicastProbeFuture: ScheduledFuture<*>? = null
@@ -158,6 +172,7 @@ object RnsNode {
                 interfaces.clear()
             }
             pathTable.clear()
+            heardPhones.clear()
             announceCache.clear()
             resourceCache.clear()
             resourceCacheOrder.clear()
@@ -258,6 +273,17 @@ object RnsNode {
         send(packet)
     }
 
+    /** Asks all phones in reach to announce themselves now instead of at their next interval. */
+    fun askForPhones() = requestPath(EVERYONE)
+
+    private fun answerWithAnnounce() {
+        if (!answerPending.setIfFalse()) return
+        announceScheduler.schedule({
+            answerPending.setIfTrue()
+            if (isRunning()) announceAll()
+        }, ANSWER_DELAY_MS.random(), TimeUnit.MILLISECONDS)
+    }
+
     private fun registerPathRequestDestination() {
         val destination = RnsDestination.createPlain(
             direction = RnsDestination.IN,
@@ -288,6 +314,11 @@ object RnsNode {
                 pathRequestTags[tagKey] = System.currentTimeMillis()
                 trimPathRequestTags()
             }
+        }
+
+        if (destinationHash.contentEquals(EVERYONE)) {
+            answerWithAnnounce()
+            return
         }
 
         val destKey = RnsHex.encode(destinationHash)
@@ -378,6 +409,7 @@ object RnsNode {
             // An exception here would stop the scheduler for good.
         }
         val now = System.currentTimeMillis()
+        activeLinksById.values.removeIf { !it.hasRecentInboundActivity(SILENT_LINK_TIMEOUT_MS, now) }
         val staleLinkIds = ArrayList<String>()
 
         pendingLinksById.forEach { (linkKey, link) ->
@@ -504,6 +536,12 @@ object RnsNode {
         return pathTable.values.count { entry ->
             entry.hops <= 1 && now - entry.timestamp <= timeoutMs
         }
+    }
+
+    /** How many phones are in direct reach. Each announces several destinations, all with the same key. */
+    fun getNearbyPhoneCount(): Int {
+        val oldest = System.currentTimeMillis() - NEARBY_PHONE_TIMEOUT_MS
+        return heardPhones.values.count { it >= oldest }
     }
 
     /** Whether the destination was last heard without another device in between. */
@@ -995,6 +1033,12 @@ object RnsNode {
             contextFlag = packet.contextFlag
         )
 
+        // A path response can come from another phone that knows the address.
+        if (packet.hops == 0 && packet.context != RnsPacket.PATH_RESPONSE) {
+            heardPhones.values.removeIf { it < now - NEARBY_PHONE_TIMEOUT_MS }
+            heardPhones[RnsHex.encode(announce.publicKey)] = now
+        }
+
         if (announce.ratchet.isNotEmpty()) {
             RnsIdentity.rememberRatchet(announce.destinationHash, announce.ratchet)
         }
@@ -1221,7 +1265,6 @@ object RnsNode {
 
     private fun forwardAnnounce(raw: ByteArray, packet: RnsPacket, iface: RnsInterface) {
         if (packet.hops >= MAX_HOPS) return
-        recordRoutingActivity()
         val forwarded = rawWithIncrementedHops(raw, packet.hops)
         interfaces.filter { it != iface }.forEach { it.send(forwarded) }
     }
@@ -1513,45 +1556,28 @@ object RnsNode {
         }
     }
 
-    private fun findExistingActiveLink(owner: RnsDestination, destination: RnsDestination): RnsLink? {
-        if (destination.identity == null) return null
-        val destKey = RnsHex.encode(destination.hash)
-        val activeId = activeLinksByDestination[destKey]
-        val active = activeId?.let { activeLinksById[it] }
-        if (activeId != null && active == null) {
-            activeLinksByDestination.remove(destKey, activeId)
-        }
-        if (active != null && active.isActive()) return active
-
-        // If this destination already has an incoming active link (reverse direction), reuse it.
+    /**
+     * The link the other side was last heard on. It forgets its links when it restarts and doesn't tell,
+     * so a link that has been silent for a while may lead nowhere.
+     */
+    private fun findResponsiveActiveLink(owner: RnsDestination, destination: RnsDestination): RnsLink? {
+        val remotePublicKey = destination.identity?.publicKey ?: return null
+        val outgoing = activeLinksByDestination[RnsHex.encode(destination.hash)]?.let { activeLinksById[it] }
+        // Also reuse links in the reverse direction.
         // Without this, one direction may repeatedly recreate links and suffer high setup latency.
-        val remotePublicKey = destination.identity.publicKey
-        val incomingMatch = activeLinksById.values.firstOrNull { link ->
+        val incoming = activeLinksById.values.filter { link ->
             !link.initiator &&
-                link.isActive() &&
                 link.owner.hash.contentEquals(owner.hash) &&
                 link.getRemoteIdentity()?.publicKey?.contentEquals(remotePublicKey) == true
         }
-        if (incomingMatch != null) {
-            val incomingKey = RnsHex.encode(incomingMatch.linkId)
-            activeLinksByDestination[destKey] = incomingKey
-            return incomingMatch
-        }
-        return null
-    }
-
-    private fun findResponsiveActiveLink(owner: RnsDestination, destination: RnsDestination): RnsLink? {
-        val link = findExistingActiveLink(owner, destination) ?: return null
-        return if (link.hasRecentInboundActivity(ACTIVE_LINK_INBOUND_FRESHNESS_MS)) {
-            link
-        } else {
-            null
-        }
+        return (incoming + listOfNotNull(outgoing))
+            .filter { it.hasRecentInboundActivity(ACTIVE_LINK_INBOUND_FRESHNESS_MS) }
+            .maxByOrNull { it.getLastInboundActivityMs() }
     }
 
     private fun ensureLink(owner: RnsDestination, destination: RnsDestination): RnsLink? {
         if (destination.identity == null) return null
-        val existing = findExistingActiveLink(owner, destination)
+        val existing = findResponsiveActiveLink(owner, destination)
         if (existing != null) return existing
         val destKey = RnsHex.encode(destination.hash)
 

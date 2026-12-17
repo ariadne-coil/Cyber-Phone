@@ -330,6 +330,8 @@ class RnsLink private constructor(
 
     fun isActive(): Boolean = status == ACTIVE
 
+    fun getLastInboundActivityMs(): Long = lastInboundActivityMs
+
     fun hasRecentInboundActivity(maxAgeMs: Long, now: Long = System.currentTimeMillis()): Boolean {
         if (!isActive()) return false
         val lastInbound = lastInboundActivityMs

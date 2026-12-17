@@ -1,0 +1,11 @@
+v0.7.2
+
+- Mesh asks before it starts and shows nearby phones in a notification.
+- The wallet stays idle until you open it.
+- Encrypted texts can be read again. Both phones need this version.
+- Photos in encrypted chats are encrypted too. New keys need your OK.
+- Mesh texts, photos and calls work over Wi-Fi.
+- Emoji reactions, group MMS and an audio player.
+- App lock and the AI spam filter work again.
+- New wallet engine. Your recovery words stay the same.
+- Security fixes: please update.

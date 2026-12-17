@@ -9,13 +9,20 @@ class MeshConfig(context: Context) : BaseConfig(context) {
         fun newInstance(context: Context) = MeshConfig(context)
     }
 
+    init {
+        // Until v0.7.1 a second switch could keep the mesh off although a mesh mode was selected.
+        if (prefs.contains(MESH_ALWAYS_ON_ENABLED)) {
+            val wasOn = prefs.getBoolean(MESH_ALWAYS_ON_ENABLED, true)
+            prefs.edit().apply {
+                if (!wasOn) putInt(MESH_MODE, MeshMode.STANDARD_ONLY.id)
+                remove(MESH_ALWAYS_ON_ENABLED)
+            }.apply()
+        }
+    }
+
     var meshMode: Int
         get() = prefs.getInt(MESH_MODE, MeshMode.STANDARD_ONLY.id)
         set(value) = prefs.edit().putInt(MESH_MODE, value).apply()
-
-    var meshAlwaysOnEnabled: Boolean
-        get() = prefs.getBoolean(MESH_ALWAYS_ON_ENABLED, getMeshMode() != MeshMode.STANDARD_ONLY)
-        set(value) = prefs.edit().putBoolean(MESH_ALWAYS_ON_ENABLED, value).apply()
 
     var meshRoutingEnabled: Boolean
         get() = prefs.getBoolean(MESH_ROUTING_ENABLED, getMeshMode() != MeshMode.STANDARD_ONLY)

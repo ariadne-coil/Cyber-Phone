@@ -6,6 +6,7 @@ import android.os.Build
 import android.util.Log
 import androidx.core.content.ContextCompat
 import org.fossify.mesh.rns.RnsNode
+import org.fossify.messages.R
 
 object MeshManager {
     private const val TAG = "MeshManager"
@@ -31,11 +32,18 @@ object MeshManager {
         }
     }
 
-    fun ensureRunningForUserAction(context: Context) {
-        val appContext = context.applicationContext
-        if (isMeshModeEnabled(appContext) && !RnsNode.isRunning()) {
-            start(appContext)
+    /** Tells in plain words what the running mesh is doing, for the notification and the settings. */
+    fun getStatusText(context: Context): String {
+        val phones = RnsNode.getNearbyPhoneCount()
+        val status = if (phones == 0) {
+            context.getString(R.string.mesh_status_searching)
+        } else {
+            context.resources.getQuantityString(R.plurals.mesh_status_phones_nearby, phones, phones)
         }
+        // Passing on takes two others. With one, only our own packets came back over a second connection.
+        val passesOnMessages =
+            phones > 1 && MeshConfig.newInstance(context).meshRoutingEnabled && RnsNode.hasRecentRoutingActivity()
+        return if (passesOnMessages) "$status ${context.getString(R.string.mesh_status_routing)}" else status
     }
 
     fun restart(context: Context) {
@@ -46,20 +54,14 @@ object MeshManager {
         }
     }
 
+    /** The mesh is on as long as a mesh mode is selected. */
     fun shouldRun(context: Context): Boolean {
         val config = MeshConfig.newInstance(context)
-        val meshEnabled = isMeshModeEnabled(context)
+        val meshEnabled = config.getMeshMode() != MeshMode.STANDARD_ONLY
         if (!meshEnabled && config.meshRoutingEnabled) {
             config.meshRoutingEnabled = false
         }
-        if (!meshEnabled && config.meshAlwaysOnEnabled) {
-            config.meshAlwaysOnEnabled = false
-        }
-        return meshEnabled && config.meshAlwaysOnEnabled
-    }
-
-    private fun isMeshModeEnabled(context: Context): Boolean {
-        return MeshConfig.newInstance(context).getMeshMode() != MeshMode.STANDARD_ONLY
+        return meshEnabled
     }
 
     private fun start(context: Context) {

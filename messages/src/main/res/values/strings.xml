@@ -79,7 +79,17 @@
     <string name="me">Me</string>
     <string name="enable_custom_notifications">Enable custom notifications</string>
     <string name="mesh_service_channel_name">Mesh network</string>
-    <string name="mesh_service_title">Mesh network active</string>
+    <string name="mesh_service_title">Mesh network is on</string>
+    <string name="mesh_status_off">The mesh network is off.</string>
+    <string name="mesh_status_searching">Looking for nearby phones.</string>
+    <plurals name="mesh_status_phones_nearby">
+        <item quantity="one">%d phone nearby, ready for mesh messages and calls.</item>
+        <item quantity="other">%d phones nearby, ready for mesh messages and calls.</item>
+    </plurals>
+    <string name="mesh_status_routing">Passing on messages for others.</string>
+    <string name="mesh_start_title">Start the mesh network?</string>
+    <string name="mesh_start_message">The mesh network stays on as long as this mode is selected, even while you use other apps or after you restart the phone. Cyber Phone connects directly to nearby phones over Wi-Fi or Bluetooth to send and receive messages and calls. Your phone also passes on messages for other phones.\n\nA notification shows that the mesh network is on. To turn it off, tap “Stop mesh” there or select “Standard” here. The mesh network uses additional battery.</string>
+    <string name="mesh_start">Start mesh</string>
     <string name="mesh_service_text">Routing and messaging are available</string>
     <string name="mesh_call_active">Mesh call in progress</string>
     <string name="mesh_call_return">The microphone is in use. Tap to return to the call.</string>
@@ -96,8 +106,7 @@
     <string name="mesh_mode_standard">Standard (cellular and Wi-Fi)</string>
     <string name="mesh_mode_fallback">Mesh with fallback</string>
     <string name="mesh_mode_mesh_only">Mesh only</string>
-    <string name="mesh_always_on_enabled">Always-on mesh networking</string>
-    <string name="mesh_notification_permission_required">Notifications must be enabled so always-on mesh remains visible while it runs.</string>
+    <string name="mesh_notification_permission_required">To start the mesh network, allow notifications first.</string>
     <string name="mesh_routing_enabled">Allow routing for other devices (act as node)</string>
     <string name="mesh_call_quality">Mesh call quality</string>
     <string name="mesh_call_quality_low">Low (16 kHz)</string>

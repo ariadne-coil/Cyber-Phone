@@ -78,7 +78,7 @@ Cyber Phone does not ship analytics or Play Services. Network access is only use
 
 *   **Community spam reputation (YACB)**: Optional. When enabled, the app downloads community reputation data. Numbers are looked up on the device, and the ones you mark as spam or not spam are not sent to anyone.
 *   **AI spam model updates**: Optional. Models are downloaded only when you select a model and trigger updates.
-*   **Mesh networking**: Optional. Only runs when Mesh mode or routing is enabled in Settings.
+*   **Mesh networking**: Optional. Only runs while a mesh mode is selected under Cyber Features.
 *   **Wallet**: Optional. Goes online only once you open it or pay with it.
 
 By default, these network-backed features are disabled until you opt in.

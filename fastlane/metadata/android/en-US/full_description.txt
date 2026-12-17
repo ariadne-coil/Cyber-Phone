@@ -35,7 +35,7 @@ Cyber Phone ships without analytics and without Google Play Services.
 Features that use the network are optional:
 - Community spam database: downloaded after you agree
 - AI spam filter: the model is downloaded when you turn it on
-- Mesh network: off until you turn it on or use it
+- Mesh network: off until you turn it on
 - Wallet: goes online only when you open it
 
 Download the Cyber Phone App now and step into a mobile world where privacy seamlessly blends with functionality. Your journey towards a safer, personalized mobile experience starts here.

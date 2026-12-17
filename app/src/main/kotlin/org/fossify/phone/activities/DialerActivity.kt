@@ -67,7 +67,7 @@ class DialerActivity : SimpleActivity() {
             } else null
 
             if (!meshAddress.isNullOrBlank() && meshMode != MeshMode.STANDARD_ONLY) {
-                MeshManager.ensureRunningForUserAction(this)
+                MeshManager.ensureRunning(this)
                 val displayName = if (!isMeshLike) {
                     MeshCallContactHelper.getContactName(this, rawNumber)
                 } else {
